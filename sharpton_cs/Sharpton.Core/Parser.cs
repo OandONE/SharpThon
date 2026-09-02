@@ -225,6 +225,8 @@ public static class SharpThonParser
         {
             "str" => "string",
             "Any" => "object",
+            "set" => "HashSet<object>",
+            "tuple" => "SharpThonTuple",
             _ => type
         };
     }
@@ -253,11 +255,64 @@ public static class SharpThonParser
         from closeParen in Parse.Char(')').Token()
         select typeName + "(" + arguments + ")";
 
+    private static string BuildTupleExpression(IEnumerable<string> items)
+    {
+        var values = items.Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        if (values.Count == 0)
+            return "new SharpThonTuple()";
+
+        return $"new SharpThonTuple({string.Join(", ", values.Select(x => $"(object){x}"))})";
+    }
+
+    private static string BuildSetExpression(IEnumerable<string> items)
+    {
+        var values = items.Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        if (values.Count == 0)
+            return "new HashSet<object>()";
+
+        return $"new HashSet<object> {{ {string.Join(", ", values)} }}";
+    }
+
+    // Python-like tuple literal: (1, 2) / (1, "two", true)
+    // Parenthesized expressions without a comma are intentionally left to the
+    // normal expression parser, so `(x + 1)` is not treated as a tuple.
+    public static readonly Parser<string> TupleLiteral =
+        Parse.Ref(() =>
+            from open in Parse.Char('(').Token()
+            from first in ValueLiteral
+            from rest in (
+                from comma in Parse.Char(',').Token()
+                from next in ValueLiteral
+                select next
+            ).Many()
+            from trailingComma in Parse.Char(',').Token().Optional()
+            from close in Parse.Char(')').Token()
+            select BuildTupleExpression(new[] { first }.Concat(rest))
+        );
+
+    // Python-like set literal: {1, 2, 3}. Dictionary literals are handled
+    // separately and therefore take precedence whenever a colon is present.
+    public static readonly Parser<string> SetLiteral =
+        Parse.Ref(() =>
+            from open in Parse.Char('{').Token()
+            from first in ValueLiteral
+            from rest in (
+                from comma in Parse.Char(',').Token()
+                from next in ValueLiteral
+                select next
+            ).Many()
+            from trailingComma in Parse.Char(',').Token().Optional()
+            from close in Parse.Char('}').Token()
+            select BuildSetExpression(new[] { first }.Concat(rest))
+        );
+
     // Recursive collection value parser. Allows nested lists and dictionaries.
     public static readonly Parser<string> ValueLiteral =
         Parse.Ref(() =>
             DictionaryLiteral
                 .Or(ListLiteral)
+                .Or(TupleLiteral)
+                .Or(SetLiteral)
                 .Or(ConstructorCall)
                 .Or(
                     Parse.CharExcept(",}]\n\r")
@@ -734,6 +789,8 @@ public static class SharpThonParser
         from value in
             DictionaryLiteral
                 .Or(ListLiteral)
+                .Or(TupleLiteral)
+                .Or(SetLiteral)
                 .Or(ConstructorCall)
                 .Or(LambdaExpression)
                 .Or(Parse.CharExcept(";\n\r").AtLeastOnce().Text())
@@ -1100,6 +1157,8 @@ public static class SharpThonParser
             // interface; otherwise `def` must use FunctionDecl.
             .Or(DictionaryLiteral)
             .Or(ListLiteral)
+            .Or(TupleLiteral)
+            .Or(SetLiteral)
             .Or(VariableDecl)
             .Or(FunctionDecl)
             .Or(IfStatement)

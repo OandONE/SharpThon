@@ -1025,7 +1025,8 @@ SharpThon/
 | LINQ / Lambda expressions                       | ✅ Complete |
 | Interfaces                                      | ✅ Complete |
 | Multi-module import (`import a, b, c`)          | ✅ Complete |
-| External libraries (`require`)                   | ✅ Complete |
+| External libraries (`require`)                  | ✅ Complete |
+| Built-in Types (None, str, list, dict, tuple, enumerate, ...) | ✅ Complete |
 | VS Code Extension (LSP)                        | 🚧 In Progress |
 | Relative imports (`"../utils/math"`)            | ✅ Complete |
 | Import aliases (`import x as y`)                | ✅ Complete |

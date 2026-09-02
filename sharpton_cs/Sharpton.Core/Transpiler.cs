@@ -1,3 +1,4 @@
+using System;
 using System.Text.RegularExpressions;
 using System.Text;
 using Sprache;
@@ -91,6 +92,9 @@ public class Transpiler
     private readonly HashSet<string> requiredLibraries =
         new(StringComparer.Ordinal);
 
+    // True when the source uses one or more core Python-like built-in functions.
+    private bool usesBuiltins;
+
     // In-memory module cache. The key is the normalized physical module path.
     // Cached modules are reused by subsequent TranspileFile calls while the
     // source file metadata is unchanged. This is especially useful for long-
@@ -133,6 +137,8 @@ public class Transpiler
             var onlyMain = new StringBuilder(mainCode);
             onlyMain.AppendLine();
             onlyMain.AppendLine(GetSharpThonRuntimeBody());
+            if (usesBuiltins)
+                onlyMain.AppendLine(GetSharpThonBuiltinsBody());
             AppendRequiredLibraryBodies(onlyMain);
             return onlyMain.ToString();
         }
@@ -206,6 +212,8 @@ public class Transpiler
 
         result.AppendLine();
         result.AppendLine(GetSharpThonRuntimeBody());
+        if (usesBuiltins)
+            result.AppendLine(GetSharpThonBuiltinsBody());
         AppendRequiredLibraryBodies(result);
 
         return result.ToString();
@@ -239,6 +247,15 @@ public class Transpiler
             {
                 noModuleCode.Add(line);
                 noModuleSources.Add(1);
+            }
+
+            if (usesBuiltins)
+            {
+                foreach (var line in GetSharpThonBuiltinsBody().Split('\n'))
+                {
+                    noModuleCode.Add(line);
+                    noModuleSources.Add(1);
+                }
             }
 
             AppendRequiredLibraryLines(noModuleCode, noModuleSources);
@@ -327,6 +344,15 @@ public class Transpiler
         {
             newCode.Add(line);
             newSourceLines.Add(1);
+        }
+
+        if (usesBuiltins)
+        {
+            foreach (var line in GetSharpThonBuiltinsBody().Split('\n'))
+            {
+                newCode.Add(line);
+                newSourceLines.Add(1);
+            }
         }
 
         AppendRequiredLibraryLines(newCode, newSourceLines);
@@ -422,6 +448,396 @@ public class Transpiler
         return processed;
     }
 
+    private static readonly Dictionary<string, string> BuiltInFunctions =
+        new(StringComparer.Ordinal)
+        {
+            ["len"] = "len",
+            ["type"] = "type",
+            ["str"] = "str",
+            ["int"] = "Int",
+            ["float"] = "Float",
+            ["bool"] = "Bool",
+            ["range"] = "range",
+            ["enumerate"] = "enumerate",
+            ["zip"] = "zip",
+            ["sorted"] = "sorted",
+            ["reversed"] = "reversed",
+            ["min"] = "min",
+            ["max"] = "max",
+            ["sum"] = "sum",
+            ["any"] = "any",
+            ["all"] = "all",
+            ["map"] = "map",
+            ["filter"] = "filter",
+            ["list"] = "list",
+            ["tuple"] = "tuple",
+            ["dict"] = "dict",
+            ["set"] = "set"
+        };
+
+    private static bool ContainsBuiltInCalls(string code)
+    {
+        foreach (var line in code.Split('\n'))
+        {
+            var trimmed = line.TrimStart();
+            if (trimmed.StartsWith("def ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("public def ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("private def ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("protected def ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("static def ", StringComparison.Ordinal))
+                continue;
+
+            foreach (var name in BuiltInFunctions.Keys)
+            {
+                if (Regex.IsMatch(line, $@"(?<![A-Za-z0-9_\.]){Regex.Escape(name)}\s*\("))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string RewriteBuiltInCalls(string code)
+    {
+        foreach (var name in BuiltInFunctions.Keys)
+        {
+            code = Regex.Replace(
+                code,
+                $@"(?<![A-Za-z0-9_\.]){Regex.Escape(name)}(?=\s*\()",
+                match =>
+                {
+                    if (IsInsideString(code, match.Index))
+                        return match.Value;
+
+                    var prefix = code[..match.Index].TrimEnd();
+                    if (prefix.EndsWith("def", StringComparison.Ordinal))
+                        return match.Value;
+
+                    return $"SharpThonBuiltins.{BuiltInFunctions[name]}";
+                }
+            );
+        }
+
+        return code;
+    }
+
+    private static string GetSharpThonBuiltinsBody() => """
+public static class SharpThonBuiltins
+{
+    public static int len(object? value)
+    {
+        if (value is null)
+            throw new System.ArgumentException("object of type 'NoneType' has no len()");
+        if (value is string text) return text.Length;
+        if (value is System.Collections.ICollection collection) return collection.Count;
+        if (value is System.Array array) return array.Length;
+        if (value is System.Collections.IEnumerable enumerable)
+            return enumerable.Cast<object?>().Count();
+        throw new System.ArgumentException("object has no len()");
+    }
+
+    public static string type(object? value) => value switch
+    {
+        null => "<class 'NoneType'>",
+        bool => "<class 'bool'>",
+        byte or sbyte or short or ushort or int or uint or long or ulong => "<class 'int'>",
+        float or double or decimal => "<class 'float'>",
+        string => "<class 'str'>",
+        SharpThonTuple => "<class 'tuple'>",
+        System.Collections.IDictionary => "<class 'dict'>",
+        System.Collections.Generic.ISet<object?> => "<class 'set'>",
+        System.Collections.IEnumerable => "<class 'list'>",
+        _ => $"<class '{value.GetType().Name}'>"
+    };
+
+    public static string str(object? value) => FormatValue(value);
+
+    private static string FormatValue(object? value)
+    {
+        if (value is null) return "None";
+        if (value is string text) return text;
+        if (value is bool b) return b ? "True" : "False";
+        if (value is System.Collections.IDictionary dictionary)
+        {
+            var parts = new System.Collections.Generic.List<string>();
+            foreach (System.Collections.DictionaryEntry entry in dictionary)
+                parts.Add($"{FormatValue(entry.Key)}: {FormatValue(entry.Value)}");
+            return "{" + string.Join(", ", parts) + "}";
+        }
+        if (value is System.Collections.IEnumerable enumerable && value is not byte[])
+        {
+            var parts = new System.Collections.Generic.List<string>();
+            foreach (var item in enumerable) parts.Add(FormatValue(item));
+            return "[" + string.Join(", ", parts) + "]";
+        }
+        return value.ToString() ?? "None";
+    }
+
+    public static int Int(object? value)
+    {
+        if (value is null) return 0;
+        if (value is bool b) return b ? 1 : 0;
+        if (value is string text)
+            return System.Int32.Parse(text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture);
+        return System.Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public static double Float(object? value)
+    {
+        if (value is null) return 0.0;
+        if (value is bool b) return b ? 1.0 : 0.0;
+        if (value is string text)
+            return System.Double.Parse(text.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+        return System.Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public static bool Bool(object? value)
+    {
+        if (value is null) return false;
+        if (value is string text) return text.Length > 0;
+        if (value is System.Collections.ICollection collection) return collection.Count > 0;
+        if (value is System.Collections.IEnumerable enumerable) return enumerable.Cast<object?>().Any();
+        return value switch
+        {
+            bool b => b,
+            byte x => x != 0,
+            sbyte x => x != 0,
+            short x => x != 0,
+            ushort x => x != 0,
+            int x => x != 0,
+            uint x => x != 0,
+            long x => x != 0,
+            ulong x => x != 0,
+            float x => x != 0 && !float.IsNaN(x),
+            double x => x != 0 && !double.IsNaN(x),
+            decimal x => x != 0,
+            _ => true
+        };
+    }
+
+    public static System.Collections.Generic.List<long> range(long stop) => RangeCore(0, stop, 1);
+    public static System.Collections.Generic.List<long> range(long start, long stop) => RangeCore(start, stop, 1);
+    public static System.Collections.Generic.List<long> range(long start, long stop, long step) => RangeCore(start, stop, step);
+
+    private static System.Collections.Generic.List<long> RangeCore(long start, long stop, long step)
+    {
+        if (step == 0) throw new System.ArgumentException("range() arg 3 must not be zero");
+        var result = new System.Collections.Generic.List<long>();
+        if (step > 0)
+        {
+            for (var value = start; value < stop; value += step)
+            {
+                result.Add(value);
+                if (value > long.MaxValue - step) break;
+            }
+        }
+        else
+        {
+            for (var value = start; value > stop; value += step)
+            {
+                result.Add(value);
+                if (value < long.MinValue - step) break;
+            }
+        }
+        return result;
+    }
+
+    public static System.Collections.Generic.List<SharpThonTuple> enumerate(object? iterable, long start = 0)
+    {
+        EnsureEnumerable(iterable, nameof(enumerate));
+        var result = new System.Collections.Generic.List<SharpThonTuple>();
+        var index = start;
+        foreach (var item in (System.Collections.IEnumerable)iterable!)
+            result.Add(new SharpThonTuple(index++, item));
+        return result;
+    }
+
+    public static System.Collections.Generic.List<SharpThonTuple> zip(params object?[] iterables)
+    {
+        if (iterables.Length == 0) return new System.Collections.Generic.List<SharpThonTuple>();
+        var enumerators = iterables.Select(x =>
+        {
+            EnsureEnumerable(x, nameof(zip));
+            return ((System.Collections.IEnumerable)x!).GetEnumerator();
+        }).ToArray();
+        var result = new System.Collections.Generic.List<SharpThonTuple>();
+        try
+        {
+            while (enumerators.All(e => e.MoveNext()))
+                result.Add(new SharpThonTuple(enumerators.Select(e => e.Current).ToArray()));
+        }
+        finally
+        {
+            foreach (var enumerator in enumerators) (enumerator as IDisposable)?.Dispose();
+        }
+        return result;
+    }
+
+    public static List<T> sorted<T>(IEnumerable<T> iterable, bool reverse = false)
+    {
+        var result = iterable.ToList();
+        result.Sort(Comparer<T>.Default);
+        if (reverse) result.Reverse();
+        return result;
+    }
+
+    public static List<T> reversed<T>(IEnumerable<T> iterable)
+    {
+        var result = iterable.ToList();
+        result.Reverse();
+        return result;
+    }
+
+    public static dynamic min(dynamic values)
+    {
+        EnsureEnumerable(values, nameof(min));
+        var items = ((System.Collections.IEnumerable)values).Cast<object?>().ToList();
+        if (items.Count == 0) throw new System.InvalidOperationException("min() arg is an empty sequence");
+        return items.Aggregate((a, b) => Compare(a, b) <= 0 ? a : b)!;
+    }
+
+    public static dynamic max(dynamic values)
+    {
+        EnsureEnumerable(values, nameof(max));
+        var items = ((System.Collections.IEnumerable)values).Cast<object?>().ToList();
+        if (items.Count == 0) throw new System.InvalidOperationException("max() arg is an empty sequence");
+        return items.Aggregate((a, b) => Compare(a, b) >= 0 ? a : b)!;
+    }
+
+    public static dynamic sum(dynamic values, object? start = null)
+    {
+        EnsureEnumerable(values, nameof(sum));
+        dynamic total = start ?? 0;
+        foreach (var item in (System.Collections.IEnumerable)values) total += item;
+        return total;
+    }
+
+    public static bool any(dynamic values)
+    {
+        EnsureEnumerable(values, nameof(any));
+        foreach (var item in (System.Collections.IEnumerable)values) if (Bool(item)) return true;
+        return false;
+    }
+
+    public static bool all(dynamic values)
+    {
+        EnsureEnumerable(values, nameof(all));
+        foreach (var item in (System.Collections.IEnumerable)values) if (!Bool(item)) return false;
+        return true;
+    }
+
+    public static List<dynamic> map(Delegate function, params object?[] iterables)
+    {
+        if (iterables.Length == 0) return new List<dynamic>();
+        var enums = iterables.Select(x =>
+        {
+            EnsureEnumerable(x, nameof(map));
+            return ((System.Collections.IEnumerable)x!).GetEnumerator();
+        }).ToArray();
+        var result = new List<dynamic>();
+        try
+        {
+            while (enums.All(e => e.MoveNext()))
+                result.Add(function.DynamicInvoke(enums.Select(e => e.Current).ToArray()));
+        }
+        finally
+        {
+            foreach (var enumerator in enums) (enumerator as IDisposable)?.Dispose();
+        }
+        return result;
+    }
+
+    public static List<dynamic> filter(Delegate function, object? iterable)
+    {
+        EnsureEnumerable(iterable, nameof(filter));
+        var result = new List<dynamic>();
+        foreach (var item in (System.Collections.IEnumerable)iterable!)
+            if (Bool(function.DynamicInvoke(item))) result.Add(item);
+        return result;
+    }
+
+    public static List<dynamic> list(object? iterable = null)
+    {
+        if (iterable is null) return new List<dynamic>();
+        if (iterable is string text) return text.Select(c => (dynamic)c.ToString()).ToList();
+        EnsureEnumerable(iterable, nameof(list));
+        return ((System.Collections.IEnumerable)iterable!).Cast<object?>().Select(x => (dynamic)x!).ToList();
+    }
+
+    public static Dictionary<object, object?> dict(object? iterable = null)
+    {
+        var result = new Dictionary<object, object?>();
+        if (iterable is null) return result;
+        if (iterable is System.Collections.IDictionary dictionary)
+        {
+            foreach (System.Collections.DictionaryEntry entry in dictionary) result[entry.Key] = entry.Value;
+            return result;
+        }
+        EnsureEnumerable(iterable, nameof(dict));
+        foreach (var item in (System.Collections.IEnumerable)iterable!)
+        {
+            var pair = item as SharpThonTuple;
+            if (pair == null || pair.Count != 2)
+                throw new System.ArgumentException("dictionary update sequence element has length other than 2");
+            result[pair[0]!] = pair[1];
+        }
+        return result;
+    }
+
+    public static HashSet<object?> set(object? iterable = null)
+    {
+        if (iterable is null) return new HashSet<object?>();
+        EnsureEnumerable(iterable, nameof(set));
+        return new HashSet<object?>(((System.Collections.IEnumerable)iterable!).Cast<object?>());
+    }
+
+    public static SharpThonTuple tuple(object? iterable = null)
+    {
+        if (iterable is null) return new SharpThonTuple();
+        if (iterable is SharpThonTuple existing) return existing;
+        if (iterable is string text) return new SharpThonTuple(text.Select(c => (object)c.ToString()).ToArray());
+        EnsureEnumerable(iterable, nameof(tuple));
+        return new SharpThonTuple(((System.Collections.IEnumerable)iterable!).Cast<object?>().ToArray());
+    }
+
+    private static void EnsureEnumerable(object? value, string function)
+    {
+        if (value is not System.Collections.IEnumerable)
+            throw new System.ArgumentException($"{function}() argument must be iterable");
+    }
+
+    private static int Compare(object? left, object? right)
+    {
+        if (left is null && right is null) return 0;
+        if (left is null) return -1;
+        if (right is null) return 1;
+        if (left is System.IComparable comparable) return comparable.CompareTo(right);
+        return string.CompareOrdinal(str(left), str(right));
+    }
+}
+
+public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<object?>
+{
+    private readonly object?[] _items;
+    public SharpThonTuple(params object?[] items) => _items = items ?? System.Array.Empty<object?>();
+    public object? this[int index] => _items[index];
+    public int Count => _items.Length;
+    public System.Collections.Generic.IEnumerator<object?> GetEnumerator() => ((System.Collections.Generic.IEnumerable<object?>)_items).GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _items.GetEnumerator();
+    public override string ToString() =>
+        "(" + string.Join(", ", _items.Select(FormatValue)) +
+        (_items.Length == 1 ? "," : "") + ")";
+
+    private static string FormatValue(object? value)
+    {
+        if (value is null) return "None";
+        if (value is string text) return text;
+        if (value is bool b) return b ? "True" : "False";
+        return value.ToString() ?? "None";
+    }
+}
+""";
+
     private static string GetSharpThonRuntimeBody() => """
 public static class SharpThonRuntime
 {
@@ -430,6 +846,12 @@ public static class SharpThonRuntime
         if (value is null) return "None";
         if (value is string text) return text;
         if (value is bool b) return b ? "True" : "False";
+        if (value is SharpThonTuple tuple) return tuple.ToString();
+        if (value is System.Collections.Generic.ISet<object?> set)
+        {
+            if (set.Count == 0) return "set()";
+            return "{" + string.Join(", ", set.Select(Format)) + "}";
+        }
 
         if (value is System.Collections.IDictionary dictionary)
         {
@@ -499,6 +921,7 @@ public static class SharpThonRuntime
         modulesInProgress.Clear();
         importPath.Clear();
         requiredLibraries.Clear();
+        usesBuiltins = false;
         currentClass = null;
         currentInterface = null;
         currentTypeBraceDepth = -1;
@@ -1288,6 +1711,8 @@ public static class SharpThonRuntime
         spCode = ProcessRequiredLibraries(spCode);
         spCode = PrepareSource(spCode);
         spCode = FixFloatLiterals(spCode);
+        usesBuiltins = ContainsBuiltInCalls(spCode);
+        spCode = RewriteBuiltInCalls(spCode);
 
         _userDefinedFunctions.Clear();
         currentClass = null;
@@ -2387,9 +2812,180 @@ public static class SharpThonRuntime
                 "\""
         );
 
+        // Normalize Python literals everywhere outside string literals.
+        // This is required when literals appear inside function arguments,
+        // where the line parser intentionally treats the argument list as an
+        // expression instead of a standalone literal.
+        spCode = NormalizePythonLiterals(spCode);
+
+        // Convert inline list literals such as bool([1, 2, 3]) and
+        // zip([1, 2], [3, 4]) into explicit List<object?> instances.
+        spCode = NormalizeInlineListLiterals(spCode);
+
         spCode = CollapseMultilineDictionaries(spCode);
 
         return spCode;
+    }
+
+    private static string NormalizePythonLiterals(string source)
+    {
+        var result = new StringBuilder(source.Length);
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        for (int i = 0; i < source.Length; i++)
+        {
+            var c = source[i];
+
+            if (inString)
+            {
+                result.Append(c);
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                result.Append(c);
+                continue;
+            }
+
+            if (char.IsLetter(c) || c == '_')
+            {
+                int start = i;
+                i++;
+                while (i < source.Length &&
+                       (char.IsLetterOrDigit(source[i]) || source[i] == '_'))
+                    i++;
+
+                var word = source[start..i];
+                result.Append(word switch
+                {
+                    "True" => "true",
+                    "False" => "false",
+                    "None" => "null",
+                    _ => word
+                });
+                i--;
+                continue;
+            }
+
+            result.Append(c);
+        }
+
+        return result.ToString();
+    }
+
+    private static string NormalizeInlineListLiterals(string source)
+    {
+        var result = new StringBuilder(source.Length);
+
+        for (int i = 0; i < source.Length; i++)
+        {
+            if (source[i] != '[' || IsIndexerBracket(source, i))
+            {
+                result.Append(source[i]);
+                continue;
+            }
+
+            int end = FindMatchingBracket(source, i, '[', ']');
+            if (end < 0)
+            {
+                result.Append(source[i]);
+                continue;
+            }
+
+            var content = source[(i + 1)..end];
+            var normalizedContent = NormalizeInlineListLiterals(content);
+            result.Append("new List<object?> { ")
+                  .Append(normalizedContent)
+                  .Append(" }");
+            i = end;
+        }
+
+        return result.ToString();
+    }
+
+    private static bool IsIndexerBracket(string source, int index)
+    {
+        for (int i = index - 1; i >= 0; i--)
+        {
+            if (char.IsWhiteSpace(source[i]))
+                continue;
+
+            var c = source[i];
+            return char.IsLetterOrDigit(c) || c == '_' || c == ']' || c == ')';
+        }
+
+        return false;
+    }
+
+    private static int FindMatchingBracket(string source, int start, char open, char close)
+    {
+        int depth = 0;
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        for (int i = start; i < source.Length; i++)
+        {
+            var c = source[i];
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            if (c == open)
+                depth++;
+            else if (c == close)
+            {
+                depth--;
+                if (depth == 0)
+                    return i;
+            }
+        }
+
+        return -1;
     }
 
     // FUNCTION RETURN TYPE INFERENCE
