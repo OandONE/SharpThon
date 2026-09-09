@@ -306,6 +306,26 @@ while (counter < 3) {
 
 ### Functions
 
+SharpThon supports return types in both declaration and postfix form. The postfix
+form is normalized before parsing, so these forms are all supported:
+
+```spy
+def add() -> str {
+    return "text"
+}
+
+def add() {
+    return "text"
+}
+
+def add() {
+    return "text"
+} -> str
+```
+
+The postfix form is useful when the return type is decided after the function
+body is written.
+
 ```spy
 public def add(a: int, b: int) -> int {
     return a + b
@@ -977,6 +997,8 @@ A Python prototype is also available in `python_transpiler/`.
 
 ```text
 SharpThon/
+├── .github/workflows
+│   └── dotnet.yaml         # CD/DI
 ├── python_transpiler/      # Python prototype (MVP)
 │   ├── transpiler.py
 │   ├── indent_converter.py
@@ -985,11 +1007,29 @@ SharpThon/
 │   ├── Sharpton.Core/      # Core library
 │   │   ├── Transpiler.cs
 │   │   ├── Parser.cs       # Sprache parser
+│   │   ├── SharpThonBuiltins.cs
+│   │   ├── SharpThonLibraries.cs # Require Liberaries
+│   │   ├── TranspileResult.cs
 │   │   └── Sharpton.Core.csproj
 │   ├── Sharpton.Cli/       # CLI tool
 │   │   ├── Program.cs
 │   │   └── Sharpton.Cli.csproj
+│   ├── SharpThon.LSP/       # LSP
+│   │   ├── Program.cs
+│   │   ├── SharpThonLanguageServer.cs
+│   │   └── SharpThon.LSP.csproj
+│   ├── SharpThon.Tests/       # Unit Tests
+│   │   ├── CircularImportTests.cs
+│   │   ├── ImportErrorTests.cs
+│   │   ├── PackageImportsTests.cs
+│   │   ├── VariablesTests.cs
+│   │   ├── CliTestSupport.cs
+│   │   ├── ImportsTests.cs
+│   │   └── SharpThon.Tests.csproj
 │   └── Sharpton.sln
+├── tests/      # All Tests
+│   ├── main.spy
+│   └── ...
 ├── test.spy                # Demo file
 └── README.md
 ```
