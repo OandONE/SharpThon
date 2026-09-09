@@ -135,10 +135,7 @@ public class Transpiler
         if (moduleBodies.Count == 0)
         {
             var onlyMain = new StringBuilder(mainCode);
-            onlyMain.AppendLine();
-            onlyMain.AppendLine(GetSharpThonRuntimeBody());
-            if (usesBuiltins)
-                onlyMain.AppendLine(GetSharpThonBuiltinsBody());
+            AppendRuntimeHelpers(onlyMain, mainCode);
             AppendRequiredLibraryBodies(onlyMain);
             return onlyMain.ToString();
         }
@@ -211,9 +208,7 @@ public class Transpiler
         }
 
         result.AppendLine();
-        result.AppendLine(GetSharpThonRuntimeBody());
-        if (usesBuiltins)
-            result.AppendLine(GetSharpThonBuiltinsBody());
+        AppendRuntimeHelpers(result, mainCode);
         AppendRequiredLibraryBodies(result);
 
         return result.ToString();
@@ -239,24 +234,11 @@ public class Transpiler
             var noModuleCode = new List<string>(mainCode.Split('\n'));
             var noModuleSources = new List<int>(sourceLineNumbers);
 
-            // Write() uses SharpThonRuntime.Format() for Python-style
-            // collection/bool/null formatting, so the runtime helper must
-            // also be emitted when the source has only `require` statements
-            // and no .spy modules.
-            foreach (var line in GetSharpThonRuntimeBody().Split('\n'))
-            {
-                noModuleCode.Add(line);
-                noModuleSources.Add(1);
-            }
-
-            if (usesBuiltins)
-            {
-                foreach (var line in GetSharpThonBuiltinsBody().Split('\n'))
-                {
-                    noModuleCode.Add(line);
-                    noModuleSources.Add(1);
-                }
-            }
+            AppendRuntimeHelperLines(
+                noModuleCode,
+                noModuleSources,
+                mainCode
+            );
 
             AppendRequiredLibraryLines(noModuleCode, noModuleSources);
             return (string.Join("\n", noModuleCode), noModuleSources);
@@ -340,20 +322,11 @@ public class Transpiler
                 newSourceLines.Add(1);
         }
 
-        foreach (var line in GetSharpThonRuntimeBody().Split('\n'))
-        {
-            newCode.Add(line);
-            newSourceLines.Add(1);
-        }
-
-        if (usesBuiltins)
-        {
-            foreach (var line in GetSharpThonBuiltinsBody().Split('\n'))
-            {
-                newCode.Add(line);
-                newSourceLines.Add(1);
-            }
-        }
+        AppendRuntimeHelperLines(
+            newCode,
+            newSourceLines,
+            mainCode
+        );
 
         AppendRequiredLibraryLines(newCode, newSourceLines);
 
@@ -816,27 +789,55 @@ public static class SharpThonBuiltins
     }
 }
 
-public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<object?>
-{
-    private readonly object?[] _items;
-    public SharpThonTuple(params object?[] items) => _items = items ?? System.Array.Empty<object?>();
-    public object? this[int index] => _items[index];
-    public int Count => _items.Length;
-    public System.Collections.Generic.IEnumerator<object?> GetEnumerator() => ((System.Collections.Generic.IEnumerable<object?>)_items).GetEnumerator();
-    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _items.GetEnumerator();
-    public override string ToString() =>
-        "(" + string.Join(", ", _items.Select(FormatValue)) +
-        (_items.Length == 1 ? "," : "") + ")";
-
-    private static string FormatValue(object? value)
-    {
-        if (value is null) return "None";
-        if (value is string text) return text;
-        if (value is bool b) return b ? "True" : "False";
-        return value.ToString() ?? "None";
-    }
-}
 """;
+
+    private void AppendRuntimeHelpers(StringBuilder builder, string generatedCode)
+    {
+        if (!NeedsSharpThonRuntime(generatedCode) &&
+            !usesBuiltins &&
+            !NeedsSharpThonTuple(generatedCode))
+            return;
+
+        if (NeedsSharpThonRuntime(generatedCode))
+        {
+            builder.AppendLine(GetSharpThonRuntimeBody());
+            builder.AppendLine();
+        }
+
+        if (usesBuiltins)
+        {
+            builder.AppendLine(GetSharpThonBuiltinsBody());
+            builder.AppendLine();
+        }
+
+        // Runtime and built-in compatibility code both depend on SharpThonTuple.
+        if (NeedsSharpThonTuple(generatedCode) ||
+            NeedsSharpThonRuntime(generatedCode) ||
+            usesBuiltins)
+        {
+            builder.AppendLine(GetSharpThonTupleBody());
+        }
+    }
+
+    private void AppendRuntimeHelperLines(
+        List<string> output,
+        List<int> sourceLines,
+        string generatedCode)
+    {
+        var builder = new StringBuilder();
+        AppendRuntimeHelpers(builder, generatedCode);
+        foreach (var line in builder.ToString().Split('\n'))
+        {
+            output.Add(line);
+            sourceLines.Add(1);
+        }
+    }
+
+    private static bool NeedsSharpThonRuntime(string generatedCode) =>
+        generatedCode.Contains("SharpThonRuntime.", StringComparison.Ordinal);
+
+    private static bool NeedsSharpThonTuple(string generatedCode) =>
+        generatedCode.Contains("SharpThonTuple", StringComparison.Ordinal);
 
     private static string GetSharpThonRuntimeBody() => """
 public static class SharpThonRuntime
@@ -868,6 +869,29 @@ public static class SharpThonRuntime
             return "[" + string.Join(", ", parts) + "]";
         }
 
+        return value.ToString() ?? "None";
+    }
+}
+""";
+
+    private static string GetSharpThonTupleBody() => """
+public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<object?>
+{
+    private readonly object?[] _items;
+    public SharpThonTuple(params object?[] items) => _items = items ?? System.Array.Empty<object?>();
+    public object? this[int index] => _items[index];
+    public int Count => _items.Length;
+    public System.Collections.Generic.IEnumerator<object?> GetEnumerator() => ((System.Collections.Generic.IEnumerable<object?>)_items).GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _items.GetEnumerator();
+    public override string ToString() =>
+        "(" + string.Join(", ", _items.Select(FormatValue)) +
+        (_items.Length == 1 ? "," : "") + ")";
+
+    private static string FormatValue(object? value)
+    {
+        if (value is null) return "None";
+        if (value is string text) return text;
+        if (value is bool b) return b ? "True" : "False";
         return value.ToString() ?? "None";
     }
 }
@@ -2772,6 +2796,21 @@ public static class SharpThonRuntime
             "$1 {"
         );
 
+        // Support postfix function return types:
+        //
+        //     def foo() {
+        //         return "text"
+        //     } -> str
+        //
+        // Normalize this to the canonical syntax expected by FunctionDecl:
+        //
+        //     def foo() -> str {
+        //         return "text"
+        //     }
+        //
+        // This runs before line-by-line parsing.
+        spCode = NormalizePostfixFunctionReturnTypes(spCode);
+
         spCode = Regex.Replace(
             spCode,
             @"Write\((.+)\)",
@@ -2825,6 +2864,182 @@ public static class SharpThonRuntime
         spCode = CollapseMultilineDictionaries(spCode);
 
         return spCode;
+    }
+
+    private static string NormalizePostfixFunctionReturnTypes(string source)
+    {
+        var lines = source.Split('\n');
+        var functionDeclarationIndex = -1;
+        var functionBraceDepth = 0;
+        var closedFunctionLineIndex = -1;
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var rawLine = lines[i];
+            var codeLine = RemoveLineComment(rawLine);
+
+            // A postfix return type may be placed on the line immediately after
+            // the closing brace. Check that before treating this line as the
+            // beginning of another declaration.
+            if (
+                functionDeclarationIndex >= 0 &&
+                closedFunctionLineIndex >= 0 &&
+                i == closedFunctionLineIndex + 1)
+            {
+                if (TryExtractPostfixReturnType(
+                        codeLine,
+                        out var nextLineReturnType,
+                        out _))
+                {
+                    AddReturnTypeToFunctionDeclaration(
+                        lines,
+                        functionDeclarationIndex,
+                        nextLineReturnType
+                    );
+
+                    lines[i] = PreserveIndentationAsBlank(rawLine);
+                    functionDeclarationIndex = -1;
+                    functionBraceDepth = 0;
+                    closedFunctionLineIndex = -1;
+                    continue;
+                }
+
+                // There is no postfix return type, so the current line belongs
+                // to the normal top-level stream and must be processed again by
+                // the declaration detector below.
+                functionDeclarationIndex = -1;
+                functionBraceDepth = 0;
+                closedFunctionLineIndex = -1;
+            }
+
+            if (functionDeclarationIndex < 0)
+            {
+                if (!Regex.IsMatch(
+                        codeLine,
+                        @"^\s*(?:(?:public|private|protected|static)\s+)*def\s+[A-Za-z_][A-Za-z0-9_]*\s*\("))
+                {
+                    continue;
+                }
+
+                var openingBraces = CountBraces(codeLine, '{');
+                var closingBraces = CountBraces(codeLine, '}');
+
+                if (openingBraces <= closingBraces)
+                    continue;
+
+                functionDeclarationIndex = i;
+                functionBraceDepth = openingBraces - closingBraces;
+                closedFunctionLineIndex = -1;
+                continue;
+            }
+
+            functionBraceDepth +=
+                CountBraces(codeLine, '{') -
+                CountBraces(codeLine, '}');
+
+            if (functionBraceDepth > 0)
+                continue;
+
+            var closeBraceIndex = codeLine.LastIndexOf('}');
+            if (closeBraceIndex >= 0)
+            {
+                var suffix = codeLine[(closeBraceIndex + 1)..];
+
+                if (TryExtractPostfixReturnType(
+                        suffix,
+                        out var returnType,
+                        out var consumedLength))
+                {
+                    AddReturnTypeToFunctionDeclaration(
+                        lines,
+                        functionDeclarationIndex,
+                        returnType
+                    );
+
+                    var rawSuffixStart = closeBraceIndex + 1;
+                    var rawSuffixEnd = Math.Min(
+                        rawLine.Length,
+                        rawSuffixStart + consumedLength
+                    );
+
+                    lines[i] = rawLine.Remove(
+                        rawSuffixStart,
+                        rawSuffixEnd - rawSuffixStart
+                    );
+
+                    functionDeclarationIndex = -1;
+                    functionBraceDepth = 0;
+                    closedFunctionLineIndex = -1;
+                    continue;
+                }
+
+                closedFunctionLineIndex = i;
+            }
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    private static bool TryExtractPostfixReturnType(
+        string suffix,
+        out string returnType,
+        out int consumedLength)
+    {
+        returnType = "";
+        consumedLength = 0;
+
+        var match = Regex.Match(
+            suffix,
+            @"^\s*->\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*<[^{}\r\n]*>)?)"
+        );
+
+        if (!match.Success)
+            return false;
+
+        returnType = match.Groups[1].Value.Trim();
+        consumedLength = match.Length;
+        return true;
+    }
+
+    private static void AddReturnTypeToFunctionDeclaration(
+        string[] lines,
+        int declarationIndex,
+        string returnType)
+    {
+        var declaration = lines[declarationIndex];
+        var openBraceIndex = declaration.IndexOf('{');
+
+        if (openBraceIndex < 0)
+            return;
+
+        // Avoid duplicating an already-canonical return type.
+        var header = declaration[..openBraceIndex];
+        if (Regex.IsMatch(
+                header,
+                @"->\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*<[^{}]*>)?"))
+        {
+            return;
+        }
+
+        lines[declarationIndex] =
+            header.TrimEnd() +
+            $" -> {returnType} " +
+            declaration[openBraceIndex..];
+    }
+
+    private static string PreserveIndentationAsBlank(string rawLine)
+    {
+        var indentationLength = 0;
+
+        while (
+            indentationLength < rawLine.Length &&
+            (rawLine[indentationLength] == ' ' ||
+             rawLine[indentationLength] == '\t'))
+        {
+            indentationLength++;
+        }
+
+        return rawLine[..indentationLength];
     }
 
     private static string NormalizePythonLiterals(string source)
