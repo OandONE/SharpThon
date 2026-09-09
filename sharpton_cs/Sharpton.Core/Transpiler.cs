@@ -208,7 +208,8 @@ public class Transpiler
         }
 
         result.AppendLine();
-        AppendRuntimeHelpers(result, mainCode);
+        var emittedModuleCode = mainCode + "\n" + string.Join("\n", moduleBodies);
+        AppendRuntimeHelpers(result, emittedModuleCode);
         AppendRequiredLibraryBodies(result);
 
         return result.ToString();
@@ -322,10 +323,11 @@ public class Transpiler
                 newSourceLines.Add(1);
         }
 
+        var emittedModuleCode = mainCode + "\n" + string.Join("\n", moduleBodies);
         AppendRuntimeHelperLines(
             newCode,
             newSourceLines,
-            mainCode
+            emittedModuleCode
         );
 
         AppendRequiredLibraryLines(newCode, newSourceLines);
@@ -460,6 +462,10 @@ public class Transpiler
                 trimmed.StartsWith("static def ", StringComparison.Ordinal))
                 continue;
 
+            // `set(value) { ... }` is a property accessor, not a builtin call.
+            if (Regex.IsMatch(trimmed, @"^set\s*\(\s*value\s*\)\s*\{"))
+                continue;
+
             foreach (var name in BuiltInFunctions.Keys)
             {
                 if (Regex.IsMatch(line, $@"(?<![A-Za-z0-9_\.]){Regex.Escape(name)}\s*\("))
@@ -480,6 +486,14 @@ public class Transpiler
                 match =>
                 {
                     if (IsInsideString(code, match.Index))
+                        return match.Value;
+
+                    var lineStart = code.LastIndexOf('\n', Math.Max(0, match.Index - 1));
+                    var lineText = code[(lineStart + 1)..];
+                    var trimmedLineText = lineText.TrimStart();
+
+                    // `set(value) {` is a property accessor, not a builtin call.
+                    if (Regex.IsMatch(trimmedLineText, @"^set\s*\(\s*value\s*\)\s*\{"))
                         return match.Value;
 
                     var prefix = code[..match.Index].TrimEnd();
@@ -812,7 +826,6 @@ public static class SharpThonBuiltins
 
         // Runtime and built-in compatibility code both depend on SharpThonTuple.
         if (NeedsSharpThonTuple(generatedCode) ||
-            NeedsSharpThonRuntime(generatedCode) ||
             usesBuiltins)
         {
             builder.AppendLine(GetSharpThonTupleBody());
@@ -847,7 +860,7 @@ public static class SharpThonRuntime
         if (value is null) return "None";
         if (value is string text) return text;
         if (value is bool b) return b ? "True" : "False";
-        if (value is SharpThonTuple tuple) return tuple.ToString();
+        if (value.GetType().Name == "SharpThonTuple") return value.ToString() ?? "None";
         if (value is System.Collections.Generic.ISet<object?> set)
         {
             if (set.Count == 0) return "set()";
@@ -1735,7 +1748,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         spCode = ProcessRequiredLibraries(spCode);
         spCode = PrepareSource(spCode);
         spCode = FixFloatLiterals(spCode);
-        usesBuiltins = ContainsBuiltInCalls(spCode);
+        usesBuiltins = usesBuiltins || ContainsBuiltInCalls(spCode);
         spCode = RewriteBuiltInCalls(spCode);
 
         _userDefinedFunctions.Clear();
@@ -3114,7 +3127,15 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         for (int i = 0; i < source.Length; i++)
         {
-            if (source[i] != '[' || IsIndexerBracket(source, i))
+            // A list used as a dictionary value must stay in its original
+            // SharpThon form so Parser.DictionaryLiteral can consume it
+            // recursively. If we normalize it first, the value becomes a
+            // C# collection initializer that ValueLiteral does not parse as
+            // a nested collection, which can make the whole dictionary fall
+            // through to SetLiteral and produce malformed C#.
+            bool isDictionaryValueList = IsAfterDictionaryColon(source, i);
+
+            if (source[i] != '[' || IsIndexerBracket(source, i) || isDictionaryValueList)
             {
                 result.Append(source[i]);
                 continue;
@@ -3129,13 +3150,179 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
             var content = source[(i + 1)..end];
             var normalizedContent = NormalizeInlineListLiterals(content);
-            result.Append("new List<object?> { ")
+
+            // Lists can span multiple source lines. After converting the
+            // brackets recursively, collapse those newlines so the generated
+            // expression is parsed as one value by the line parser. Otherwise
+            // each nested line can be mistaken for a separate C# statement and
+            // FormatResults() appends stray semicolons to collection items.
+            normalizedContent = Regex.Replace(
+                normalizedContent,
+                @"\s*\r?\n\s*",
+                " "
+            ).Trim();
+
+            // Preserve useful element types for untyped list literals. This is
+            // important for LINQ: `numbers = [1, 2, 3]` must become a
+            // `List<int>`, otherwise a lambda parameter is inferred as object
+            // and expressions such as `x % 2` cannot compile. Mixed/unknown
+            // lists intentionally remain `List<object?>`.
+            var elementType = InferNormalizedListElementType(normalizedContent);
+
+            result.Append("new List<")
+                  .Append(elementType)
+                  .Append("> { ")
                   .Append(normalizedContent)
                   .Append(" }");
             i = end;
         }
 
         return result.ToString();
+    }
+
+    private static bool IsAfterDictionaryColon(string source, int index)
+    {
+        for (int i = index - 1; i >= 0; i--)
+        {
+            if (char.IsWhiteSpace(source[i]))
+                continue;
+
+            return source[i] == ':';
+        }
+
+        return false;
+    }
+
+    private static string InferNormalizedListElementType(string content)
+    {
+        var items = SplitTopLevelCommaSeparated(content);
+
+        if (items.Count == 0)
+            return "object?";
+
+        string? firstType = null;
+
+        foreach (var raw in items)
+        {
+            var item = raw.Trim();
+            if (item.Length == 0)
+                continue;
+
+            string type;
+
+            if (Regex.IsMatch(item, @"^-?\d+$"))
+                type = "int";
+            else if (Regex.IsMatch(item, @"^-?\d+\.\d+(?:[fF])?$"))
+                type = item.EndsWith("f", StringComparison.OrdinalIgnoreCase)
+                    ? "float"
+                    : "double";
+            else if (item is "true" or "false")
+                type = "bool";
+            else if (item.StartsWith("\"") && item.EndsWith("\""))
+                type = "string";
+            else if (item.StartsWith("new List<", StringComparison.Ordinal))
+                type = GetConstructedCollectionType(item, "new ");
+            else if (item.StartsWith("new Dictionary<", StringComparison.Ordinal))
+                type = GetConstructedCollectionType(item, "new ");
+            else
+                return "object?";
+
+            if (firstType == null)
+            {
+                firstType = type;
+                continue;
+            }
+
+            if (!string.Equals(firstType, type, StringComparison.Ordinal))
+                return "object?";
+        }
+
+        return firstType ?? "object?";
+    }
+
+    private static string GetConstructedCollectionType(string value, string prefix)
+    {
+        value = value.Trim();
+
+        if (!value.StartsWith(prefix, StringComparison.Ordinal))
+            return "object?";
+
+        // Keep the complete generic type, including nested arguments:
+        //   new List<int>       -> List<int>
+        //   new List<List<int>> -> List<List<int>>
+        //   new Dictionary<string, int> -> Dictionary<string, int>
+        var type = value[prefix.Length..].Trim();
+        var braceIndex = type.IndexOf('{');
+        if (braceIndex >= 0)
+            type = type[..braceIndex].Trim();
+
+        return type.EndsWith(">", StringComparison.Ordinal)
+            ? type
+            : "object?";
+    }
+
+    private static List<string> SplitTopLevelCommaSeparated(string content)
+    {
+        var result = new List<string>();
+        var start = 0;
+        var parenDepth = 0;
+        var braceDepth = 0;
+        var bracketDepth = 0;
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        for (int i = 0; i < content.Length; i++)
+        {
+            var c = content[i];
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '\"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            switch (c)
+            {
+                case '(': parenDepth++; break;
+                case ')': parenDepth--; break;
+                case '{': braceDepth++; break;
+                case '}': braceDepth--; break;
+                case '[': bracketDepth++; break;
+                case ']': bracketDepth--; break;
+                case ',':
+                    if (parenDepth == 0 && braceDepth == 0 && bracketDepth == 0)
+                    {
+                        result.Add(content[start..i]);
+                        start = i + 1;
+                    }
+                    break;
+            }
+        }
+
+        result.Add(content[start..]);
+        return result;
     }
 
     private static bool IsIndexerBracket(string source, int index)

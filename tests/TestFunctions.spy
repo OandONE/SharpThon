@@ -1,18 +1,24 @@
 def add(x: int, y: int) -> int {
-return x + y
+    return x + y
 }
 
 def get_message() {
-return "SharpThon"
+    return "SharpThon"
 }
 
+def new_like_func() {
+    return 1 + 2
+} -> int
+
 def run() {
-Write("[Functions]")
+    Write("[Functions]")
 
-result = add(10, 20)
-message = get_message()
+    result = add(10, 20)
+    message = get_message()
+    new_result = new_like_func()
 
-Write(result)
-Write(message)
+    Write(result)
+    Write(message)
+    Write(new_result)
 
 }

@@ -227,6 +227,7 @@ public static class SharpThonParser
             "Any" => "object",
             "set" => "HashSet<object>",
             "tuple" => "SharpThonTuple",
+            "null" => "void",
             _ => type
         };
     }
