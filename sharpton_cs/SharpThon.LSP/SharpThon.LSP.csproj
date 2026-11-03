@@ -13,4 +13,10 @@
     <PackageReference Include="Microsoft.VisualStudio.LanguageServer.Protocol" Version="17.2.8" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Generated C# from `SharpThonLanguageServer_*.spy` experiments must
+         not be compiled into the LSP assembly. -->
+    <Compile Remove="__sharpthon__\**\*.cs" />
+  </ItemGroup>
+
 </Project>
