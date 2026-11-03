@@ -31,6 +31,10 @@ public sealed class CircularImportTests
                 Path.Combine(temporaryDirectory, "circular_a.spy"));
 
             Assert.Contains("SharpThon Circular Import Error", output);
+            Assert.Contains("Circular import detected:", output);
+            Assert.Contains("circular_a.spy", output);
+            Assert.Contains("circular_b.spy", output);
+            Assert.Contains("->", output);
         }
         finally
         {

@@ -77,7 +77,7 @@ if age == 16:
 * ✅ Python-style error messages — compile and runtime errors mapped to `.spy` lines
 * ✅ Clear import errors — missing files and circular imports are reported clearly
 * ✅ Properties — `get`/`set` accessors with modifiers
-* ✅ Object instantiation — no `new` keyword needed
+* ✅ Object instantiation — no `new` keyword needed, even inside larger expressions
 * ✅ Package imports — `index.spy` as entry point for folders
 * ✅ Async tasks — `go {...}` and `await go {...}` with block support (sync + async)
 * ✅ CI/CD — GitHub Actions for build and test
@@ -954,6 +954,7 @@ Objects are created without the `new` keyword. This keeps the syntax closer to P
 ```spy
 user = User("Ali", 16)
 settings = UserSettings()
+Write(User("Reza", 17).Greet())
 ```
 
 ↓
@@ -961,9 +962,11 @@ settings = UserSettings()
 ```csharp
 var user = new User("Ali", 16);
 var settings = new UserSettings();
+Console.WriteLine(new User("Reza", 17).Greet());
 ```
 
-The `new` keyword is added automatically by the transpiler.
+The `new` keyword is added automatically by the transpiler, including when a
+class is constructed inside a larger expression.
 
 ### String Interpolation
 
@@ -1355,19 +1358,19 @@ SharpThon/
 | Inline collection literals                      | ✅ Complete |
 | Attribute syntax                                | ✅ Complete |
 | Class field initializer                         | ✅ Complete |
-| General member access                           | ❌          |
+| General member access                           | ✅ Complete |
 | Multi-line expressions/calls                    | ✅ Complete |
 | C# interop syntax coverage                      | 🚧 Partial  |
 | Nullability / null handling                     | 🚧 Partial  |
 | Better compiler error recovery                  | ❌          |
 | Semantic analyzer / symbol table                | ❌          |
 | Class/member-aware parsing                      | ❌          |
-| Attribute/member metadata preservation          | 🚧 Partial  |
+| Attribute/member metadata preservation          | ✅ Complete |
 | Conditional imports                             | ❌          |
 | Lazy imports (inside functions)                 | ❌          |
 | Quoted imports with extension                   | ✅ Complete |
 | Module caching                                  | ✅ Complete |
-| Better circular import reporting                | ❌          |
+| Better circular import reporting                | ✅ Complete |
 | Official documentation (website, PDF)           | ❌          |
 | Python UX libraries via `require` (`os`, `json`, `re`, `sys`, `random`, `math`, `time`) | ✅ Complete |
 | Full `async` / `await` support                  | ❌          |

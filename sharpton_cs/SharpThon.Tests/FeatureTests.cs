@@ -165,6 +165,47 @@ public sealed class TranspilerFeatureTests
     }
 
     [Fact]
+    public void ConstructorCallsInsideExpressions_GetNew()
+    {
+        var code = Transpile(
+            "class Config {\n" +
+            "    value: str = \"x\"\n" +
+            "}\n" +
+            "Write(Config().value)\n");
+
+        Assert.Contains("new Config().value", code);
+    }
+
+    [Fact]
+    public void GeneralMemberAccess_IsPreserved()
+    {
+        var code = Transpile(
+            "person = load_person()\n" +
+            "Write(person.address.city)\n" +
+            "person.address.city = \"Shiraz\"\n");
+
+        Assert.Contains("person.address.city", code);
+        Assert.Contains("person.address.city = \"Shiraz\";", code);
+    }
+
+    [Fact]
+    public void AttributesOnMethodsAndFields_ArePreserved()
+    {
+        var code = Transpile(
+            "[Obsolete(\"use new_name\")]\n" +
+            "def old_name() -> str {\n" +
+            "    return \"old\"\n" +
+            "}\n" +
+            "class Config {\n" +
+            "    [Obsolete(\"old field\")]\n" +
+            "    public value: str = \"x\"\n" +
+            "}\n");
+
+        Assert.Contains("[Obsolete(\"use new_name\")]", code);
+        Assert.Contains("[Obsolete(\"old field\")]", code);
+    }
+
+    [Fact]
     public void PythonicInterfaceMethods_AreDeclarations()
     {
         var code = Transpile(

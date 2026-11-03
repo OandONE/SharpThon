@@ -1,0 +1,21 @@
+class MemberAddress {
+    city: str = "Tehran"
+}
+
+class MemberPerson {
+    name: str = "Ali"
+    address: MemberAddress = new MemberAddress()
+}
+
+def run() {
+    Write("[Member Access]")
+
+    person = MemberPerson()
+    Write(person.name)
+    Write(person.address.city)
+
+    person.address.city = "Shiraz"
+    Write(person.address.city)
+
+    Write("[Member Access Passed]")
+}

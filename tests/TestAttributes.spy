@@ -1,0 +1,17 @@
+[Obsolete("use new_name instead")]
+def old_name() -> str {
+    return "old"
+}
+
+[Serializable]
+class AttributeConfig {
+    [Obsolete("use value instead")]
+    public value: str = "x"
+}
+
+def run() {
+    Write("[Attributes]")
+    Write(old_name())
+    Write(AttributeConfig().value)
+    Write("[Attributes Passed]")
+}

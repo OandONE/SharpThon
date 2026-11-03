@@ -2365,7 +2365,16 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                                 " " + blockComment;
                         }
 
-                AddOutput(innerResult, SourceLineAt(lineNumber));
+                        if (!IsConstructorDeclaration(blockCode, currentClass) &&
+                            !IsAttributeLine(blockCode))
+                        {
+                            innerResult = ApplyImplicitNew(
+                                innerResult,
+                                declaredClasses
+                            );
+                        }
+
+                        AddOutput(innerResult, SourceLineAt(lineNumber));
                         UpdateClassBlockDepth(blockCode);
 
                         // Open variable scopes after processing `{`.
@@ -2380,7 +2389,17 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     {
                         // Keep fallback behavior consistent
                         // with normal transpilation.
-                        AddOutput(blockCode, SourceLineAt(lineNumber));
+                        var blockFallback =
+                            IsFunctionDeclaration(blockCode) ||
+                            IsTypeDeclaration(blockCode) ||
+                            IsAttributeLine(blockCode)
+                                ? blockCode
+                                : ApplyImplicitNew(
+                                    blockCode,
+                                    declaredClasses
+                                );
+
+                        AddOutput(blockFallback, SourceLineAt(lineNumber));
                         UpdateClassBlockDepth(blockCode);
 
                         OpenVariableScopes(
@@ -2609,6 +2628,11 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     sourceBraceDepth
                 );
 
+                // Constructor calls inside larger expressions need `new` too,
+                // not only direct assignments.
+                if (!isConstructorDeclaration && !IsAttributeLine(code))
+                    result = ApplyImplicitNew(result, declaredClasses);
+
                 // Preserve inline comments
 
                 if (
@@ -2653,7 +2677,13 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             catch (Sprache.ParseException)
             {
                 // Keep the source line as fallback.
-                AddOutput(code, SourceLineAt(lineNumber));
+                var fallback = IsFunctionDeclaration(code) ||
+                               IsTypeDeclaration(code) ||
+                               IsAttributeLine(code)
+                    ? code
+                    : ApplyImplicitNew(code, declaredClasses);
+
+                AddOutput(fallback, SourceLineAt(lineNumber));
                 UpdateClassBlockDepth(code);
 
                 // Keep scope tracking alive even when the parser
@@ -2903,6 +2933,116 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         arguments = match.Groups["arguments"].Value.Trim();
         return true;
+    }
+
+    // Adds `new` to class constructor calls used inside larger expressions:
+    //
+    //   Write(Config().value)  ->  Write(new Config().value)
+    //
+    // Declarations (`def`/`class`), base constructor calls, and existing
+    // `new X(...)` expressions are left untouched by the caller.
+    private static string ApplyImplicitNew(
+        string code,
+        HashSet<string> declaredClasses)
+    {
+        if (declaredClasses.Count == 0)
+            return code;
+
+        var result = new StringBuilder(code.Length);
+        int i = 0;
+
+        while (i < code.Length)
+        {
+            var c = code[i];
+
+            if (c == '"' || c == '\'')
+            {
+                CopyString(code, ref i, result);
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < code.Length && code[i + 1] == '/'))
+            {
+                CopyToEndOfLine(code, ref i, result);
+                continue;
+            }
+
+            if (c == '/' && i + 1 < code.Length && code[i + 1] == '*')
+            {
+                CopyBlockComment(code, ref i, result);
+                continue;
+            }
+
+            if (!char.IsLetter(c) && c != '_')
+            {
+                result.Append(c);
+                i++;
+                continue;
+            }
+
+            var start = i;
+            i++;
+
+            while (i < code.Length &&
+                   (char.IsLetterOrDigit(code[i]) || code[i] == '_'))
+            {
+                i++;
+            }
+
+            var name = code[start..i];
+            var cursor = i;
+
+            while (cursor < code.Length && char.IsWhiteSpace(code[cursor]))
+                cursor++;
+
+            var isConstructorCall =
+                declaredClasses.Contains(name) &&
+                cursor < code.Length &&
+                code[cursor] == '(' &&
+                !IsPrecededByNew(code, start) &&
+                !IsMemberAccessAt(code, start);
+
+            if (isConstructorCall)
+            {
+                result.Append("new ").Append(name);
+                i = cursor;
+                continue;
+            }
+
+            result.Append(name);
+        }
+
+        return result.ToString();
+    }
+
+    private static bool IsPrecededByNew(string code, int index)
+    {
+        var cursor = index - 1;
+
+        while (cursor >= 0 && char.IsWhiteSpace(code[cursor]))
+            cursor--;
+
+        var end = cursor;
+
+        while (cursor >= 0 &&
+               (char.IsLetterOrDigit(code[cursor]) || code[cursor] == '_'))
+        {
+            cursor--;
+        }
+
+        var previousWord = code[(cursor + 1)..(end + 1)];
+        return previousWord == "new";
+    }
+
+    private static bool IsMemberAccessAt(string code, int index)
+    {
+        var cursor = index - 1;
+
+        while (cursor >= 0 && char.IsWhiteSpace(code[cursor]))
+            cursor--;
+
+        return cursor >= 0 && code[cursor] == '.';
     }
 
     private static string AddImplicitConstructorKeyword(
