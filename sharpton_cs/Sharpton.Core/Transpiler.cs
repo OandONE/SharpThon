@@ -339,13 +339,15 @@ public class Transpiler
     private string ProcessRequiredLibraries(string spCode)
     {
         var lines = spCode.Split('\n');
+        var sanitizedLines = SanitizeComments(spCode).Split('\n');
         var output = new List<string>();
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var line in lines)
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
-            var trimmed = line.Trim();
+            var line = lines[lineIndex];
+            var trimmed = sanitizedLines[lineIndex].Trim();
             var match = RequiredImportRegex.Match(trimmed);
 
             if (!match.Success)
@@ -394,6 +396,15 @@ public class Transpiler
                 required.Add(SharpThonLibraries.NormalizeName(item.Name));
                 aliases[item.ReferenceName] = SharpThonLibraries.NormalizeName(item.Name);
             }
+
+            // `require` lines are consumed, but the line itself must remain as
+            // an empty placeholder so source-line numbers stay aligned with the
+            // original file (used by the CLI error mapper and the LSP).
+            var requireCommentIndex = FindCommentStart(line);
+
+            output.Add(requireCommentIndex >= 0
+                ? line[requireCommentIndex..]
+                : "");
         }
 
         foreach (var name in required)
@@ -403,7 +414,7 @@ public class Transpiler
 
         foreach (var (referenceName, libraryName) in aliases)
         {
-            processed = Regex.Replace(
+            processed = ReplaceOutsideStringsAndComments(
                 processed,
                 $@"\b{Regex.Escape(referenceName)}\.",
                 $"{SharpThonLibraries.GetClassName(libraryName)}."
@@ -414,7 +425,7 @@ public class Transpiler
         // The Python expression is safe when the match is known to succeed;
         // use C#'s null-forgiving operator here to avoid a nullable warning
         // without changing the runtime null behavior for other expressions.
-        processed = Regex.Replace(
+        processed = ReplaceOutsideStringsAndComments(
             processed,
             @"(\bSharpThonRe\.match\((?:[^()]|\([^()]*\))*\))\.group\(",
             "$1!.group("
@@ -448,6 +459,34 @@ public class Transpiler
             ["tuple"] = "tuple",
             ["dict"] = "dict",
             ["set"] = "set"
+        };
+
+    private static readonly Dictionary<string, string> PythonMethodAliases =
+        new(StringComparer.Ordinal)
+        {
+            // Strings
+            ["upper"] = "ToUpper",
+            ["lower"] = "ToLower",
+            ["strip"] = "Trim",
+            ["lstrip"] = "TrimStart",
+            ["rstrip"] = "TrimEnd",
+            ["startswith"] = "StartsWith",
+            ["endswith"] = "EndsWith",
+            ["find"] = "IndexOf",
+            ["rfind"] = "LastIndexOf",
+            ["index"] = "IndexOf",
+            ["split"] = "Split",
+            ["replace"] = "Replace",
+            ["format"] = "Format",
+
+            // Lists / collections
+            ["append"] = "Add",
+            ["extend"] = "AddRange",
+            ["insert"] = "Insert",
+            ["remove"] = "Remove",
+            ["sort"] = "Sort",
+            ["reverse"] = "Reverse",
+            ["clear"] = "Clear"
         };
 
     private static bool ContainsBuiltInCalls(string code)
@@ -602,19 +641,19 @@ public static class SharpThonBuiltins
         };
     }
 
-    public static System.Collections.Generic.List<long> range(long stop) => RangeCore(0, stop, 1);
-    public static System.Collections.Generic.List<long> range(long start, long stop) => RangeCore(start, stop, 1);
-    public static System.Collections.Generic.List<long> range(long start, long stop, long step) => RangeCore(start, stop, step);
+    public static System.Collections.Generic.List<int> range(long stop) => RangeCore(0, stop, 1);
+    public static System.Collections.Generic.List<int> range(long start, long stop) => RangeCore(start, stop, 1);
+    public static System.Collections.Generic.List<int> range(long start, long stop, long step) => RangeCore(start, stop, step);
 
-    private static System.Collections.Generic.List<long> RangeCore(long start, long stop, long step)
+    private static System.Collections.Generic.List<int> RangeCore(long start, long stop, long step)
     {
         if (step == 0) throw new System.ArgumentException("range() arg 3 must not be zero");
-        var result = new System.Collections.Generic.List<long>();
+        var result = new System.Collections.Generic.List<int>();
         if (step > 0)
         {
             for (var value = start; value < stop; value += step)
             {
-                result.Add(value);
+                result.Add(checked((int)value));
                 if (value > long.MaxValue - step) break;
             }
         }
@@ -622,7 +661,7 @@ public static class SharpThonBuiltins
         {
             for (var value = start; value > stop; value += step)
             {
-                result.Add(value);
+                result.Add(checked((int)value));
                 if (value < long.MinValue - step) break;
             }
         }
@@ -683,6 +722,14 @@ public static class SharpThonBuiltins
         return items.Aggregate((a, b) => Compare(a, b) <= 0 ? a : b)!;
     }
 
+    public static dynamic min(object? first, object? second, params object?[] rest)
+    {
+        dynamic result = Compare(first, second) <= 0 ? first : second;
+        foreach (var item in rest)
+            if (Compare(item, result) < 0) result = item;
+        return result!;
+    }
+
     public static dynamic max(dynamic values)
     {
         EnsureEnumerable(values, nameof(max));
@@ -691,11 +738,21 @@ public static class SharpThonBuiltins
         return items.Aggregate((a, b) => Compare(a, b) >= 0 ? a : b)!;
     }
 
+    public static dynamic max(object? first, object? second, params object?[] rest)
+    {
+        dynamic result = Compare(first, second) >= 0 ? first : second;
+        foreach (var item in rest)
+            if (Compare(item, result) > 0) result = item;
+        return result!;
+    }
+
     public static dynamic sum(dynamic values, object? start = null)
     {
         EnsureEnumerable(values, nameof(sum));
         dynamic total = start ?? 0;
-        foreach (var item in (System.Collections.IEnumerable)values) total += item;
+        // `item` is statically typed as object, so it must be converted to
+        // dynamic before `+=` can bind against the runtime type of `total`.
+        foreach (var item in (System.Collections.IEnumerable)values) total += (dynamic)item!;
         return total;
     }
 
@@ -856,8 +913,7 @@ public static class SharpThonBuiltins
 public static class SharpThonRuntime
 {
     public static string Format(object? value)
-    {
-        if (value is null) return "None";
+    {        if (value is null) return "None";
         if (value is string text) return text;
         if (value is bool b) return b ? "True" : "False";
         if (value.GetType().Name == "SharpThonTuple") return value.ToString() ?? "None";
@@ -883,6 +939,60 @@ public static class SharpThonRuntime
         }
 
         return value.ToString() ?? "None";
+    }
+
+    public static string FormatArgs(params object?[] values)
+    {
+        if (values.Length == 0) return "";
+        return string.Join(" ", values.Select(Format));
+    }
+
+    // Python-style iteration:
+    //   - dictionaries yield their keys
+    //   - strings yield characters as strings
+    //   - every other sequence enumerates its items
+    public static System.Collections.Generic.IEnumerable<T> Iterate<T>(
+        System.Collections.Generic.IEnumerable<T> source) => source;
+
+    public static System.Collections.Generic.IEnumerable<string> Iterate(
+        string source) => source.Select(c => c.ToString());
+
+    public static System.Collections.Generic.IEnumerable<K> Iterate<K, V>(
+        System.Collections.Generic.Dictionary<K, V> source)
+        where K : notnull => source.Keys;
+
+    public static System.Collections.Generic.IEnumerable<object?> Iterate(
+        System.Collections.IDictionary source)
+    {
+        foreach (var key in source.Keys)
+            yield return key;
+    }
+
+    public static System.Collections.Generic.IEnumerable<object?> Iterate(
+        System.Collections.IEnumerable source)
+    {
+        foreach (var item in source)
+            yield return item;
+    }
+
+    // Python `in` / `not in`.
+    public static bool Contains(object? container, object? item)
+    {
+        if (container is null) return false;
+
+        if (container is string text)
+            return text.Contains(item?.ToString() ?? "", System.StringComparison.Ordinal);
+
+        if (container is System.Collections.IDictionary dictionary)
+            return dictionary.Contains(item!);
+
+        if (container is System.Collections.IEnumerable enumerable)
+        {
+            foreach (var value in enumerable)
+                if (object.Equals(value, item)) return true;
+        }
+
+        return false;
     }
 }
 """;
@@ -996,6 +1106,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             string sourceFile)
     {
         var moduleBodies = new List<string>();
+        var sanitizedCode = SanitizeComments(spCode);
         var moduleMap = new Dictionary<string, string>(StringComparer.Ordinal);
         var moduleReferenceMap = new Dictionary<string, string>(StringComparer.Ordinal);
         var moduleUsingMap = new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -1173,7 +1284,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             return uniqueClassName;
         }
 
-        foreach (Match match in ModuleImportRegex.Matches(spCode))
+        foreach (Match match in ModuleImportRegex.Matches(sanitizedCode))
         {
             var importList = ParseImportList(match.Groups[1].Value);
 
@@ -1188,7 +1299,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         }
 
         // Process `from module import name[, name2]` forms.
-        foreach (Match match in FromImportRegex.Matches(spCode))
+        foreach (Match match in FromImportRegex.Matches(sanitizedCode))
         {
             var moduleName = match.Groups["path"].Value;
             var importedNames = ParseFromImportNames(
@@ -1219,13 +1330,26 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         var newLines = new List<string>();
         var emittedUsings = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var line in lines)
+        var sanitizedLines = sanitizedCode.Split('\n');
+
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
-            var trimmed = line.Trim();
+            var line = lines[lineIndex];
+            var trimmed = sanitizedLines[lineIndex].Trim();
+            var commentIndex = FindCommentStart(line);
+            var comment = commentIndex >= 0
+                ? line[commentIndex..]
+                : "";
 
             var fromMatch = FromImportRegex.Match(trimmed);
             if (fromMatch.Success)
+            {
+                // Keep a placeholder so generated line numbers remain aligned
+                // with the original .spy source file. Preserve a trailing
+                // comment when there is one.
+                newLines.Add(comment);
                 continue;
+            }
 
             var match = ModuleImportRegex.Match(trimmed);
 
@@ -1246,26 +1370,42 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     }
                 }
 
-                if (allFound && allowUsingStatements)
+                if (allFound)
                 {
                     // Multiple imports can resolve to the same generated class.
                     // C# accepts duplicate using directives but emits CS0105, so
                     // keep each generated `using static` directive only once.
-                    for (int i = 0; i < importList.Count; i++)
-                    {
-                        var import = importList[i];
+                    // All directives that came from one source line are emitted
+                    // on that same line to preserve source-line mapping.
+                    var usingParts = new List<string>();
 
-                        if (moduleUsingMap.TryGetValue(import.Path, out var useUsing) &&
-                            useUsing &&
-                            emittedUsings.Add(classNames[i]))
+                    if (allowUsingStatements)
+                    {
+                        for (int i = 0; i < importList.Count; i++)
                         {
-                            newLines.Add($"using static {classNames[i]};");
+                            var import = importList[i];
+
+                            if (moduleUsingMap.TryGetValue(import.Path, out var useUsing) &&
+                                useUsing &&
+                                emittedUsings.Add(classNames[i]))
+                            {
+                                usingParts.Add($"using static {classNames[i]};");
+                            }
                         }
                     }
 
                     // Every import was consumed, including aliased imports.
-                    if (importList.Count > 0)
-                        continue;
+                    var generated = string.Join(" ", usingParts);
+
+                    if (comment.Length > 0)
+                    {
+                        generated = generated.Length > 0
+                            ? generated + " " + comment
+                            : comment;
+                    }
+
+                    newLines.Add(generated);
+                    continue;
                 }
             }
 
@@ -1283,7 +1423,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         foreach (var (moduleName, className) in moduleMap)
         {
             var referenceName = moduleReferenceMap[moduleName];
-            processedCode = Regex.Replace(
+            processedCode = ReplaceOutsideStringsAndComments(
                 processedCode,
                 $@"\b{Regex.Escape(referenceName)}\.",
                 $"{className}."
@@ -1295,7 +1435,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         // variable names and declarations are not accidentally rewritten.
         foreach (var binding in fromImportBindings)
         {
-            processedCode = Regex.Replace(
+            processedCode = ReplaceOutsideStringsAndComments(
                 processedCode,
                 $@"(?<![A-Za-z0-9_\.]){Regex.Escape(binding.LocalName)}(?=\s*\()",
                 binding.QualifiedName
@@ -1554,15 +1694,41 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             RegexOptions.Compiled
         );
 
+        var pendingAttributes = new List<string>();
+
         foreach (var line in lines)
         {
             var trimmed = line.Trim();
+
+            // Keep attribute lines attached to the member that follows them.
+            if (depth == 0 && !inMemberBlock && IsAttributeLine(trimmed))
+            {
+                pendingAttributes.Add(line);
+                continue;
+            }
 
             if (depth == 0 && !inMemberBlock && memberKinds.IsMatch(trimmed))
             {
                 inMemberBlock = true;
                 memberStartDepth = depth;
+
+                foreach (var attribute in pendingAttributes)
+                    split.MemberLines.Add(attribute);
+
+                pendingAttributes.Clear();
                 split.MemberLines.Add(line);
+            }
+            else if (pendingAttributes.Count > 0)
+            {
+                foreach (var attribute in pendingAttributes)
+                    split.MainLines.Add(attribute);
+
+                pendingAttributes.Clear();
+
+                if (inMemberBlock)
+                    split.MemberLines.Add(line);
+                else
+                    split.MainLines.Add(line);
             }
             else if (inMemberBlock)
             {
@@ -1578,6 +1744,9 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             if (inMemberBlock && depth <= memberStartDepth)
                 inMemberBlock = false;
         }
+
+        foreach (var attribute in pendingAttributes)
+            split.MainLines.Add(attribute);
 
         return split;
     }
@@ -1595,15 +1764,41 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             RegexOptions.Compiled
         );
 
+        var pendingAttributes = new List<(string Line, int Source)>();
+
         foreach (var pair in sourceLines)
         {
             var trimmed = pair.Line.Trim();
+
+            // Keep attribute lines attached to the member that follows them.
+            if (depth == 0 && !inMemberBlock && IsAttributeLine(trimmed))
+            {
+                pendingAttributes.Add(pair);
+                continue;
+            }
 
             if (depth == 0 && !inMemberBlock && memberKinds.IsMatch(trimmed))
             {
                 inMemberBlock = true;
                 memberStartDepth = depth;
+
+                foreach (var attribute in pendingAttributes)
+                    split.MemberLines.Add(attribute);
+
+                pendingAttributes.Clear();
                 split.MemberLines.Add(pair);
+            }
+            else if (pendingAttributes.Count > 0)
+            {
+                foreach (var attribute in pendingAttributes)
+                    split.MainLines.Add(attribute);
+
+                pendingAttributes.Clear();
+
+                if (inMemberBlock)
+                    split.MemberLines.Add(pair);
+                else
+                    split.MainLines.Add(pair);
             }
             else if (inMemberBlock)
             {
@@ -1619,6 +1814,9 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             if (inMemberBlock && depth <= memberStartDepth)
                 inMemberBlock = false;
         }
+
+        foreach (var attribute in pendingAttributes)
+            split.MainLines.Add(attribute);
 
         return split;
     }
@@ -1710,13 +1908,13 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
     private static readonly Regex ModuleImportRegex =
         new(
-            @"^import\s+((?:""[^""]+""|[A-Za-z0-9_.\\/\-]+)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?(?:\s*,\s*(?:""[^""]+""|[A-Za-z0-9_.\\/\-]+)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?)*)$",
+            @"^import\s+((?:""[^""]+""|[A-Za-z0-9_.\\/\-]+)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?(?:\s*,\s*(?:""[^""]+""|[A-Za-z0-9_.\\/\-]+)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?)*)[ \t]*$",
             RegexOptions.Multiline
         );
 
     private static readonly Regex FromImportRegex =
         new(
-            @"^from\s+(?<path>""[^""]+""|[A-Za-z0-9_.\\/\-]+)\s+import\s+(?<names>.+)$",
+            @"^from\s+(?<path>""[^""]+""|[A-Za-z0-9_.\\/\-]+)\s+import\s+(?<names>.+?)[ \t]*$",
             RegexOptions.Multiline
         );
 
@@ -1748,6 +1946,14 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         spCode = ProcessRequiredLibraries(spCode);
         spCode = PrepareSource(spCode);
         spCode = FixFloatLiterals(spCode);
+
+        // Translate Python-style indentation blocks into braces. This is the
+        // only transform that may add lines, so it also returns a source-line
+        // map used for diagnostics.
+        var (indentationNormalizedCode, inputLineMap) =
+            NormalizeIndentation(spCode);
+        spCode = indentationNormalizedCode;
+
         usesBuiltins = usesBuiltins || ContainsBuiltInCalls(spCode);
         spCode = RewriteBuiltInCalls(spCode);
 
@@ -1760,10 +1966,32 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         // Class declarations may appear after their use, so collect them
         // before transpiling individual lines.
         var declaredClasses = GetDeclaredClasses(spCode);
+        var declaredClassBases = GetDeclaredClassBases(
+            spCode,
+            declaredClasses
+        );
 
         var results = new List<string>();
         var sourceLineNumbers = new List<int>();
         var sourceLines = spCode.Split('\n');
+        var classFields = CollectClassFields(sourceLines);
+
+        int SourceLineAt(int index) =>
+            index >= 0 && index < inputLineMap.Count
+                ? inputLineMap[index]
+                : index + 1;
+
+        // Parent-constructor call support:
+        //
+        //   def Dog(name: str) {
+        //       Animal(name)          ->  public Dog(string name) : base(name) {
+        //
+        // C# only allows a base constructor call in the declaration header, so
+        // the first statement of a subclass constructor is moved there.
+        bool awaitingBaseCall = false;
+        string? currentConstructorBaseClass = null;
+        List<string>? constructorHeaderList = null;
+        int constructorHeaderIndex = -1;
 
         // State for collecting class/interface blocks to move to the end
         bool inClassBlock = false;
@@ -1805,6 +2033,27 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             }
         }
 
+        void ReplaceConstructorHeader(string arguments)
+        {
+            var list = constructorHeaderList;
+
+            if (list is null ||
+                constructorHeaderIndex < 0 ||
+                constructorHeaderIndex >= list.Count)
+                return;
+
+            var header = list[constructorHeaderIndex];
+            var braceIndex = header.LastIndexOf(" {", StringComparison.Ordinal);
+
+            if (braceIndex < 0)
+                return;
+
+            list[constructorHeaderIndex] =
+                header[..braceIndex] +
+                $" : base({arguments}) {{" +
+                header[(braceIndex + 2)..];
+        }
+
         // SharpThon variable symbol table.
         // Each block gets its own scope.
         // Lookup walks from the innermost scope to outer scopes.
@@ -1812,6 +2061,10 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         variableScopes.Push(
             new HashSet<string>(StringComparer.Ordinal)
         );
+
+        // Attribute lines that precede a top-level class/interface are moved
+        // together with that type when class hoisting runs.
+        var pendingAttributes = new List<(string Line, int SourceLine)>();
 
         for (
             int lineNumber = 0;
@@ -1825,12 +2078,36 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
             code = code.Trim();
 
+            if (!inClassBlock && IsAttributeLine(code))
+            {
+                pendingAttributes.Add((code, SourceLineAt(lineNumber)));
+                continue;
+            }
+
             if (!inClassBlock && IsTypeDeclaration(code))
             {
                 inClassBlock = true;
                 currentClassBlockLines = new List<string>();
                 currentClassBlockSourceLines = new List<int>();
+
+                foreach (var attribute in pendingAttributes)
+                {
+                    currentClassBlockLines.Add(attribute.Line);
+                    currentClassBlockSourceLines.Add(attribute.SourceLine);
+                }
+
+                pendingAttributes.Clear();
+
                 classBlockDepth = 0; // will be updated after processing this line
+            }
+            else if (!inClassBlock && pendingAttributes.Count > 0)
+            {
+                // The attribute did not belong to a type (for example it
+                // decorates a function). Emit it in its original position.
+                foreach (var attribute in pendingAttributes)
+                    AddOutput(attribute.Line, attribute.SourceLine);
+
+                pendingAttributes.Clear();
             }
 
             if (IsMultilineDictionaryStart(code))
@@ -1902,7 +2179,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                         ? "Task.Run(() => {"
                         : "Task.Run(() => {";
 
-                AddOutput(wrapper, lineNumber + 1);
+                AddOutput(wrapper, SourceLineAt(lineNumber));
                 UpdateClassBlockDepth(code); // opening brace of go block
 
                 // The go block has its own variable scope.
@@ -1933,7 +2210,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
                     if (string.IsNullOrEmpty(blockCode))
                     {
-                        AddOutput("", lineNumber + 1);
+                AddOutput("", SourceLineAt(lineNumber));
                         UpdateClassBlockDepth(blockCode); // no braces, but still call
 
                         lineNumber++;
@@ -2008,19 +2285,11 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
                         // Constructor handling
 
-                        if (
-                            currentClass != null &&
-                            innerResult.StartsWith(
-                                $"static void {currentClass}("
-                            )
-                        )
-                        {
-                            innerResult =
-                                innerResult.Replace(
-                                    $"static void {currentClass}(",
-                                    $"public {currentClass}("
-                                );
-                        }
+                        innerResult = NormalizeConstructor(
+                            blockCode,
+                            innerResult,
+                            currentClass
+                        );
 
                         // Ensure class methods are public by default unless an explicit access modifier was provided.
                         if (
@@ -2096,7 +2365,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                                 " " + blockComment;
                         }
 
-                        AddOutput(innerResult, lineNumber + 1);
+                AddOutput(innerResult, SourceLineAt(lineNumber));
                         UpdateClassBlockDepth(blockCode);
 
                         // Open variable scopes after processing `{`.
@@ -2111,7 +2380,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     {
                         // Keep fallback behavior consistent
                         // with normal transpilation.
-                        AddOutput(blockCode, lineNumber + 1);
+                        AddOutput(blockCode, SourceLineAt(lineNumber));
                         UpdateClassBlockDepth(blockCode);
 
                         OpenVariableScopes(
@@ -2147,12 +2416,12 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                         // wait for the Task to complete.
                         AddOutput(
                             "}).GetAwaiter().GetResult();",
-                            lineNumber + 1
+                            SourceLineAt(lineNumber)
                         );
                     }
                     else
                     {
-                        AddOutput("});", lineNumber + 1);
+                        AddOutput("});", SourceLineAt(lineNumber));
                     }
                 }
 
@@ -2171,10 +2440,28 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
             if (string.IsNullOrEmpty(code))
             {
-                AddOutput("", lineNumber + 1);
+                AddOutput("", SourceLineAt(lineNumber));
                 UpdateClassBlockDepth(code);
 
                 continue;
+            }
+
+            // A parent-constructor call is only valid as the first statement
+            // of a subclass constructor. Move it to the C# base-initializer
+            // position before parsing the line.
+            if (awaitingBaseCall)
+            {
+                if (TryExtractBaseCall(
+                        code,
+                        currentConstructorBaseClass,
+                        out var baseArguments))
+                {
+                    ReplaceConstructorHeader(baseArguments);
+                    awaitingBaseCall = false;
+                    continue;
+                }
+
+                awaitingBaseCall = false;
             }
 
             // Close scopes before resolving the current line.
@@ -2196,6 +2483,9 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
             // Class / interface declaration tracking
             UpdateCurrentType(code);
+
+            var isConstructorDeclaration =
+                IsConstructorDeclaration(code, currentClass);
 
             try
             {
@@ -2231,19 +2521,11 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
                 // Constructor handling
 
-                if (
-                    currentClass != null &&
-                    result.StartsWith(
-                        $"static void {currentClass}("
-                    )
-                )
-                {
-                    result =
-                        result.Replace(
-                            $"static void {currentClass}(",
-                            $"public {currentClass}("
-                        );
-                }
+                result = NormalizeConstructor(
+                    code,
+                    result,
+                    currentClass
+                );
 
                 // Ensure class methods are public by default unless an explicit access modifier was provided.
                 if (
@@ -2305,6 +2587,28 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                         declaredClasses
                     );
 
+                // Class-level assignments such as `name = "Ali"` are fields,
+                // not local variables. C# does not allow `var` fields, so
+                // infer an explicit field type.
+                result = NormalizeClassFieldInitializer(
+                    result,
+                    declaredClasses,
+                    currentClass,
+                    currentTypeBraceDepth,
+                    sourceBraceDepth
+                );
+
+                // Assignments inside methods target an existing field instead
+                // of silently creating a new local that shadows it.
+                result = NormalizeFieldAssignment(
+                    code,
+                    result,
+                    currentClass,
+                    classFields,
+                    currentTypeBraceDepth,
+                    sourceBraceDepth
+                );
+
                 // Preserve inline comments
 
                 if (
@@ -2315,8 +2619,28 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                         " " + comment;
                 }
 
-                AddOutput(result, lineNumber + 1);
+                AddOutput(result, SourceLineAt(lineNumber));
                 UpdateClassBlockDepth(code);
+
+                if (isConstructorDeclaration)
+                {
+                    constructorHeaderList = inClassBlock
+                        ? currentClassBlockLines
+                        : results;
+                    constructorHeaderIndex =
+                        constructorHeaderList!.Count - 1;
+
+                    currentConstructorBaseClass =
+                        currentClass is not null &&
+                        declaredClassBases.TryGetValue(
+                            currentClass,
+                            out var baseClassName)
+                            ? baseClassName
+                            : null;
+
+                    awaitingBaseCall =
+                        currentConstructorBaseClass is not null;
+                }
 
                 // Open a scope after processing the line containing `{`.
 
@@ -2329,7 +2653,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             catch (Sprache.ParseException)
             {
                 // Keep the source line as fallback.
-                AddOutput(code, lineNumber + 1);
+                AddOutput(code, SourceLineAt(lineNumber));
                 UpdateClassBlockDepth(code);
 
                 // Keep scope tracking alive even when the parser
@@ -2343,6 +2667,13 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
             UpdateSourceBraceDepth(code);
         }
+
+        // An attribute at end-of-file has no declaration to attach to; keep it
+        // in the output instead of dropping it silently.
+        foreach (var attribute in pendingAttributes)
+            AddOutput(attribute.Line, attribute.SourceLine);
+
+        pendingAttributes.Clear();
 
         // Combine top-level results with collected class blocks
         var combinedResults = new List<string>(results);
@@ -2485,6 +2816,95 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             .ToHashSet(StringComparer.Ordinal);
     }
 
+    private static Dictionary<string, string> GetDeclaredClassBases(
+        string source,
+        HashSet<string> declaredClasses)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (Match match in Regex.Matches(
+                     source,
+                     @"(?m)^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^\{]+)\{"))
+        {
+            var className = match.Groups[1].Value;
+
+            var firstBase = match.Groups[2].Value
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(part => part.Trim())
+                .FirstOrDefault();
+
+            if (firstBase is not null &&
+                firstBase != className &&
+                declaredClasses.Contains(firstBase))
+            {
+                result[className] = firstBase;
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsConstructorDeclaration(
+        string code,
+        string? currentClass)
+    {
+        if (currentClass is null || !IsFunctionDeclaration(code))
+            return false;
+
+        var functionName = ExtractFunctionName(code);
+
+        if (functionName != currentClass &&
+            functionName != "__init__")
+            return false;
+
+        var explicitReturn = Regex.Match(
+            StripTrailingComment(code),
+            @"->\s*(?<type>[A-Za-z_][A-Za-z0-9_]*)"
+        );
+
+        return !explicitReturn.Success ||
+               explicitReturn.Groups["type"].Value is "None" or "null" or "void";
+    }
+
+    private static bool TryExtractBaseCall(
+        string code,
+        string? baseClass,
+        out string arguments)
+    {
+        arguments = "";
+
+        if (baseClass is null)
+            return false;
+
+        var text = StripTrailingComment(code).Trim().TrimEnd(';');
+
+        // Python-style parent initializer:
+        //   super().__init__(name)
+        var superCall = Regex.Match(
+            text,
+            @"^super\s*\(\s*\)\s*\.\s*__init__\s*\((?<arguments>.*)\)$"
+        );
+
+        if (superCall.Success)
+        {
+            arguments = superCall.Groups["arguments"].Value.Trim();
+            return true;
+        }
+
+        var match = Regex.Match(
+            text,
+            @"^(?:this\.)?" +
+            $@"(?:{Regex.Escape(baseClass)}|base)\s*" +
+            @"\((?<arguments>.*)\)$"
+        );
+
+        if (!match.Success)
+            return false;
+
+        arguments = match.Groups["arguments"].Value.Trim();
+        return true;
+    }
+
     private static string AddImplicitConstructorKeyword(
         string sourceCode,
         string transpiledCode,
@@ -2507,6 +2927,270 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             RegexOptions.None,
             TimeSpan.FromSeconds(1)
         );
+    }
+
+    // A constructor is written like a method whose name equals the class:
+    //
+    //   class User {
+    //       def User(name: str) { ... }
+    //   }
+    //
+    // FunctionDecl has no way to know it is a constructor, so it initially
+    // emits a normal method (`static object User(...)`). Convert it to a real
+    // C# constructor by removing the return type. An explicit non-void return
+    // type is left untouched.
+    private static string NormalizeConstructor(
+        string sourceCode,
+        string transpiledCode,
+        string? currentClass)
+    {
+        if (currentClass is null)
+            return transpiledCode;
+
+        var sourceWithoutComment = StripTrailingComment(sourceCode);
+        var explicitReturn = Regex.Match(
+            sourceWithoutComment,
+            @"->\s*(?<type>[A-Za-z_][A-Za-z0-9_]*)"
+        );
+
+        if (explicitReturn.Success &&
+            explicitReturn.Groups["type"].Value is not ("None" or "null" or "void"))
+        {
+            return transpiledCode;
+        }
+
+        var match = Regex.Match(
+            transpiledCode,
+            @"^(?<indent>\s*)(?:(?<access>public|private|protected)\s+)?" +
+            @"(?:static\s+)?(?:object|void|dynamic)\s+" +
+            @"(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?<rest>\(.*)$"
+        );
+
+        if (!match.Success)
+            return transpiledCode;
+
+        var methodName = match.Groups["name"].Value;
+
+        if (methodName != currentClass &&
+            methodName != "__init__")
+            return transpiledCode;
+
+        var access = match.Groups["access"].Success
+            ? match.Groups["access"].Value
+            : "public";
+
+        return
+            $"{match.Groups["indent"].Value}" +
+            $"{access} {currentClass}" +
+            $"{match.Groups["rest"].Value}";
+    }
+
+    private static string NormalizeFieldAssignment(
+        string sourceCode,
+        string transpiledCode,
+        string? currentClass,
+        IReadOnlyDictionary<string, HashSet<string>> classFields,
+        int currentTypeBraceDepth,
+        int sourceBraceDepth)
+    {
+        if (currentClass is null ||
+            currentTypeBraceDepth < 0 ||
+            sourceBraceDepth <= currentTypeBraceDepth ||
+            !classFields.TryGetValue(currentClass, out var fields))
+            return transpiledCode;
+
+        var name = GetAssignmentName(sourceCode);
+
+        if (name is null || !fields.Contains(name))
+            return transpiledCode;
+
+        return transpiledCode.Replace(
+            $"var {name} =",
+            $"{name} =",
+            StringComparison.Ordinal
+        );
+    }
+
+    private static Dictionary<string, HashSet<string>> CollectClassFields(
+        string[] sourceLines)
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        string? currentClass = null;
+        int classBodyDepth = -1;
+        int depth = 0;
+
+        foreach (var rawLine in sourceLines)
+        {
+            var (code, _) = SplitSharpThonComment(rawLine);
+            code = code.Trim();
+
+            var classMatch = Regex.Match(
+                code,
+                @"^class\s+([A-Za-z_][A-Za-z0-9_]*)"
+            );
+
+            if (classMatch.Success)
+            {
+                currentClass = classMatch.Groups[1].Value;
+                classBodyDepth = depth + 1;
+                result.TryAdd(currentClass, new HashSet<string>(StringComparer.Ordinal));
+            }
+            else if (currentClass is not null &&
+                     depth == classBodyDepth &&
+                     (code.Contains(':', StringComparison.Ordinal) ||
+                      code.Contains('=', StringComparison.Ordinal)))
+            {
+                if (code.StartsWith("def ", StringComparison.Ordinal) ||
+                    code.Contains("->", StringComparison.Ordinal) ||
+                    code.StartsWith("class ", StringComparison.Ordinal) ||
+                    code.StartsWith("interface ", StringComparison.Ordinal))
+                {
+                    // Not a field.
+                }
+                else
+                {
+                    var fieldMatch = Regex.Match(
+                        code,
+                        @"^(?:(?:public|private|protected|static|readonly|const)\s+)*" +
+                        @"(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*" +
+                        @"(?::\s*[^=;]+)?\s*(?:=.*)?$"
+                    );
+
+                    if (fieldMatch.Success &&
+                        fieldMatch.Groups["name"].Value is not ("if" or "while" or "for" or "return" or "get" or "set"))
+                    {
+                        result[currentClass].Add(fieldMatch.Groups["name"].Value);
+                    }
+                }
+            }
+
+            depth += CountBraces(code, '{') - CountBraces(code, '}');
+
+            if (currentClass is not null && depth < classBodyDepth)
+            {
+                currentClass = null;
+                classBodyDepth = -1;
+            }
+        }
+
+        return result;
+    }
+
+    private static string NormalizeClassFieldInitializer(
+        string transpiledCode,
+        HashSet<string> declaredClasses,
+        string? currentClass,
+        int currentTypeBraceDepth,
+        int sourceBraceDepth)
+    {
+        if (currentClass is null ||
+            currentTypeBraceDepth < 0 ||
+            sourceBraceDepth != currentTypeBraceDepth)
+            return transpiledCode;
+
+        var implicitMatch = Regex.Match(
+            transpiledCode,
+            @"^(?<indent>\s*)" +
+            @"(?<modifiers>(?:(?:public|private|protected|static|readonly|const)\s+)*)" +
+            @"var\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<value>.*);\s*$"
+        );
+
+        if (implicitMatch.Success)
+        {
+            var value = implicitMatch.Groups["value"].Value.Trim();
+            var type = InferFieldType(value, declaredClasses);
+            var modifiers = implicitMatch.Groups["modifiers"].Value;
+
+            // Fields declared without an access modifier are public, matching
+            // the Python-like class model.
+            if (!Regex.IsMatch(
+                    modifiers,
+                    @"\b(?:public|private|protected)\b"))
+                modifiers = "public " + modifiers;
+
+            return
+                $"{implicitMatch.Groups["indent"].Value}{modifiers}{type} " +
+                $"{implicitMatch.Groups["name"].Value} = " +
+                $"{implicitMatch.Groups["value"].Value};";
+        }
+
+        // Explicitly typed field initializer:
+        //   age: int = 16        -> public int age = 16;
+        //   private age: int = 16 -> private int age = 16;
+        var explicitMatch = Regex.Match(
+            transpiledCode,
+            @"^(?<indent>\s*)" +
+            @"(?<modifiers>(?:(?:public|private|protected|static|readonly|const)\s+)*)" +
+            @"(?<type>[A-Za-z_][A-Za-z0-9_<>,\[\]\?\. ]*)\s+" +
+            @"(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*" +
+            @"=(?![=>])\s*(?<value>.*);\s*$"
+        );
+
+        if (!explicitMatch.Success)
+            return transpiledCode;
+
+        var explicitModifiers = explicitMatch.Groups["modifiers"].Value;
+
+        if (!Regex.IsMatch(
+                explicitModifiers,
+                @"\b(?:public|private|protected)\b"))
+            explicitModifiers = "public " + explicitModifiers;
+
+        return
+            $"{explicitMatch.Groups["indent"].Value}{explicitModifiers}" +
+            $"{explicitMatch.Groups["type"].Value} " +
+            $"{explicitMatch.Groups["name"].Value} = " +
+            $"{explicitMatch.Groups["value"].Value};";
+    }
+
+    private static string InferFieldType(
+        string value,
+        HashSet<string> declaredClasses)
+    {
+        value = value.Trim();
+
+        var constructed = Regex.Match(
+            value,
+            @"^new\s+([A-Za-z_][A-Za-z0-9_.]*(?:\s*<[^{};]+>)?)"
+        );
+
+        if (constructed.Success)
+            return constructed.Groups[1].Value.Trim();
+
+        // Fields initialized through the implicit constructor syntax
+        // (`field = Dog()`), in case this runs before the `new` insertion.
+        var constructor = Regex.Match(
+            value,
+            @"^([A-Za-z_][A-Za-z0-9_]*)\s*\("
+        );
+
+        if (constructor.Success &&
+            declaredClasses.Contains(constructor.Groups[1].Value))
+            return constructor.Groups[1].Value;
+
+        if (value.Length >= 2 &&
+            value.StartsWith("\"") &&
+            value.EndsWith("\""))
+            return "string";
+
+        if (value is "true" or "false")
+            return "bool";
+
+        if (Regex.IsMatch(value, @"^-?\d+$"))
+            return "int";
+
+        if (Regex.IsMatch(value, @"^-?\d+\.\d+[fF]?$"))
+        {
+            return value.EndsWith("f", StringComparison.OrdinalIgnoreCase)
+                ? "float"
+                : "double";
+        }
+
+        if (value == "null")
+            return "object?";
+
+        return "object";
     }
 
     private static bool IsPropertySetterAssignment(string code)
@@ -2650,19 +3334,43 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     {
         int count = 0;
         bool inString = false;
+        char quote = '\0';
         bool escaped = false;
 
         foreach (var c in text)
         {
-            if (c == '"' && !escaped)
-                inString = !inString;
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
 
-            if (!inString && c == brace)
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            // C# char literals (for example '\"') must not be treated as the
+            // start of a string; the old code only tracked double quotes and
+            // mis-counted braces after a char literal.
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            if (c == brace)
                 count++;
-
-            escaped = c == '\\' && !escaped;
-            if (c != '\\')
-                escaped = false;
         }
 
         return count;
@@ -2712,11 +3420,19 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             if (IsRequiredLibraryReceiver(receiver))
                 return match.Value;
 
-            if (!method.Contains('_') ||
-                userDefinedFunctions.Contains(method))
-            {
+            if (userDefinedFunctions.Contains(method))
                 return match.Value;
+
+            if (PythonMethodAliases.TryGetValue(method, out var alias))
+            {
+                return
+                    match.Groups[1].Value +
+                    alias +
+                    match.Groups[3].Value;
             }
+
+            if (!method.Contains('_'))
+                return match.Value;
 
             return
                 match.Groups[1].Value +
@@ -2737,35 +3453,154 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     private static bool IsInsideString(string text, int index)
     {
         bool inString = false;
+        char quote = '\0';
         bool escaped = false;
 
         for (int i = 0; i < index; i++)
         {
             char c = text[i];
 
-            if (escaped)
+            if (inString)
             {
-                escaped = false;
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
                 continue;
             }
 
-            if (c == '\\' && inString)
+            if (c == '"' || c == '\'')
             {
-                escaped = true;
-                continue;
+                inString = true;
+                quote = c;
             }
-
-            if (c == '"')
-                inString = !inString;
         }
 
         return inString;
+    }
+
+    // True when `index` is inside a string literal, a line comment (# or //),
+    // or a block comment. Used by source rewrites that must never touch the
+    // contents of strings (for example a regex pattern containing `[A-Z]`).
+    private static bool IsInsideStringOrComment(string text, int index)
+    {
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+        bool lineComment = false;
+        bool blockComment = false;
+
+        for (int i = 0; i < index; i++)
+        {
+            char c = text[i];
+
+            if (lineComment)
+            {
+                if (c == '\n')
+                    lineComment = false;
+                continue;
+            }
+
+            if (blockComment)
+            {
+                if (c == '*' && i + 1 < text.Length && text[i + 1] == '/')
+                {
+                    blockComment = false;
+                    i++;
+                }
+                continue;
+            }
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < text.Length && text[i + 1] == '/'))
+            {
+                lineComment = true;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            {
+                blockComment = true;
+                i++;
+            }
+        }
+
+        return inString || lineComment || blockComment;
+    }
+
+    private static string ReplaceOutsideStringsAndComments(
+        string code,
+        string pattern,
+        string replacement)
+    {
+        var regex = new Regex(pattern);
+
+        return regex.Replace(code, match =>
+        {
+            if (IsInsideStringOrComment(code, match.Index))
+                return match.Value;
+
+            return match.Result(replacement);
+        });
     }
 
     // SOURCE PREPARATION
 
     private static string PrepareSource(string spCode)
     {
+        // Join multi-line calls, collection literals, and parameter lists
+        // before any other rewrite. Continuation lines become blank
+        // placeholders so source-line numbers stay aligned.
+        spCode = JoinMultilineContinuations(spCode);
+
+        // Also accept the C-style form where `{` is written on the next line.
+        spCode = JoinBlockHeaderBraceLines(spCode);
+
+        // `else if` is accepted as an alias for `elif`.
+        spCode = Regex.Replace(
+            spCode,
+            @"(?m)^(\s*)else\s+if\b",
+            "$1elif"
+        );
+
         // A property with a direct return is a get-only expression-bodied
         // property. Convert it before line-by-line parsing.
         //
@@ -2791,9 +3626,15 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     ? "static "
                     : "";
 
+                // Preserve the original line count. The removed lines become
+                // blank placeholders so diagnostics keep pointing at the right
+                // .spy line.
+                var removedLines = match.Value.Count(c => c == '\n');
+
                 return $"{match.Groups[1].Value}{access} {staticModifier}" +
                     $"{type} {match.Groups[4].Value} => " +
-                    match.Groups[6].Value.Trim();
+                    match.Groups[6].Value.Trim() +
+                    new string('\n', removedLines);
             }
         );
 
@@ -2806,7 +3647,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         spCode = Regex.Replace(
             spCode,
             @"(?m)^(\s*(?:(?:public|private|protected|static)\s+)*def\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^\r\n]*\)(?:\s*->\s*[A-Za-z_][A-Za-z0-9_]*)?)\s*\r?\n\s*\{\s*$",
-            "$1 {"
+            "$1 {\n"
         );
 
         // Support postfix function return types:
@@ -2824,45 +3665,12 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         // This runs before line-by-line parsing.
         spCode = NormalizePostfixFunctionReturnTypes(spCode);
 
-        spCode = Regex.Replace(
-            spCode,
-            @"Write\((.+)\)",
-            match =>
-            {
-                var inner =
-                    match.Groups[1].Value;
+        // Write(...) -> Console.WriteLine(Format(...)) with proper handling of
+        // nested calls, strings, and multiple arguments.
+        spCode = NormalizeWriteCalls(spCode);
 
-                int depth = 0;
-
-                for (int i = 0;
-                     i < inner.Length;
-                     i++)
-                {
-                    if (inner[i] == '(')
-                        depth++;
-
-                    if (inner[i] == ')')
-                        depth--;
-
-                    if (depth < 0)
-                    {
-                        return
-                            $"Console.WriteLine(SharpThonRuntime.Format({inner[..i]}));";
-                    }
-                }
-
-                return $"Console.WriteLine(SharpThonRuntime.Format({inner}));";
-            }
-        );
-
-        spCode = Regex.Replace(
-            spCode,
-            @"f""([^""]*)""",
-            m =>
-                "$\"" +
-                m.Groups[1].Value +
-                "\""
-        );
+        // f"..." -> $"..." with string-aware scanning.
+        spCode = NormalizeFStrings(spCode);
 
         // Normalize Python literals everywhere outside string literals.
         // This is required when literals appear inside function arguments,
@@ -2870,13 +3678,1604 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         // expression instead of a standalone literal.
         spCode = NormalizePythonLiterals(spCode);
 
+        // Python-style boolean/null operators.
+        spCode = NormalizePythonOperators(spCode);
+
         // Convert inline list literals such as bool([1, 2, 3]) and
         // zip([1, 2], [3, 4]) into explicit List<object?> instances.
         spCode = NormalizeInlineListLiterals(spCode);
 
-        spCode = CollapseMultilineDictionaries(spCode);
+        // Convert inline dictionary/set literals such as len({"a": 1}).
+        spCode = NormalizeInlineDictionaryLiterals(spCode);
+
+        // `new Dictionary<Uri, str>()` -> `new Dictionary<Uri, string>()`.
+        spCode = NormalizeNewTypeAliases(spCode);
 
         return spCode;
+    }
+
+    // Joins expressions that span multiple physical lines into one logical
+    // line. Continuation lines are replaced with empty placeholders so the
+    // total line count is preserved.
+    private static string JoinMultilineContinuations(string source)
+    {
+        var lines = source.Split('\n');
+        var result = new List<string>(lines.Length);
+        int i = 0;
+
+        while (i < lines.Length)
+        {
+            var first = lines[i];
+            var trimmedFirst = first.Trim();
+
+            // A lone opening brace is a block opener (C-style syntax), not the
+            // start of a multi-line expression. Never join it with its body.
+            if (trimmedFirst == "{" ||
+                trimmedFirst.StartsWith('}') ||
+                trimmedFirst == "")
+            {
+                result.Add(first);
+                i++;
+                continue;
+            }
+
+            GetLineDepths(first, out var parenDepth, out var bracketDepth, out var braceDepth);
+            var depth = parenDepth + bracketDepth + braceDepth;
+
+            var isBlockHeader = IsBlockHeaderLine(first);
+
+            if (depth <= 0 ||
+                (isBlockHeader &&
+                 parenDepth == 0 &&
+                 bracketDepth == 0))
+            {
+                result.Add(first);
+                i++;
+                continue;
+            }
+
+            var joined = StripTrailingComment(first).TrimEnd();
+            int j = i;
+
+            while (depth > 0 && j + 1 < lines.Length)
+            {
+                j++;
+                var next = lines[j];
+                var nextCode = StripTrailingComment(next).Trim();
+
+                if (nextCode.Length > 0)
+                {
+                    joined = joined.Length == 0
+                        ? nextCode
+                        : joined + " " + nextCode;
+                }
+
+                GetLineDepths(next, out parenDepth, out bracketDepth, out braceDepth);
+                depth += parenDepth + bracketDepth + braceDepth;
+            }
+
+            result.Add(joined);
+
+            for (int k = i + 1; k <= j; k++)
+                result.Add("");
+
+            i = j + 1;
+        }
+
+        return string.Join("\n", result);
+    }
+
+    private static string JoinBlockHeaderBraceLines(string source)
+    {
+        var lines = source.Split('\n');
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var header = StripTrailingComment(lines[i]).TrimEnd();
+
+            if (!IsBlockHeaderWithoutOpeningBrace(header))
+                continue;
+
+            var j = i + 1;
+
+            while (j < lines.Length && lines[j].Trim().Length == 0)
+                j++;
+
+            if (j >= lines.Length || lines[j].Trim() != "{")
+                continue;
+
+            lines[i] = header + " {";
+            lines[j] = "";
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    private static bool IsBlockHeaderWithoutOpeningBrace(string header)
+    {
+        header = header.Trim();
+
+        if (header.Length == 0 || header.EndsWith('{'))
+            return false;
+
+        if (Regex.IsMatch(
+                header,
+                @"^(?:(?:public|private|protected|static|async|readonly|const)\s+)*(?:if|elif|else(?:\s+if)?|while|for|def|class|interface|try|catch|except|finally|get|set|go)\b"))
+            return true;
+
+        if (Regex.IsMatch(header, @"^await\s+go\b"))
+            return true;
+
+        return Regex.IsMatch(
+            header,
+            @"^(?:(?:public|private|protected|static)\s+)*[A-Za-z_][A-Za-z0-9_]*\s*->\s*[^\{]+$");
+    }
+
+    private static void GetLineDepths(
+        string line,
+        out int parenDepth,
+        out int bracketDepth,
+        out int braceDepth)
+    {
+        parenDepth = 0;
+        bracketDepth = 0;
+        braceDepth = 0;
+
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        for (int i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < line.Length && line[i + 1] == '/'))
+            {
+                break;
+            }
+
+            if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
+            {
+                var end = line.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (end < 0)
+                    break;
+                i = end + 1;
+                continue;
+            }
+
+            switch (c)
+            {
+                case '(': parenDepth++; break;
+                case ')': parenDepth--; break;
+                case '[': bracketDepth++; break;
+                case ']': bracketDepth--; break;
+                case '{': braceDepth++; break;
+                case '}': braceDepth--; break;
+            }
+        }
+    }
+
+    private static bool IsBlockHeaderLine(string line)
+    {
+        var trimmed = StripTrailingComment(line).Trim();
+
+        if (!trimmed.EndsWith('{'))
+            return false;
+
+        if (Regex.IsMatch(
+                trimmed,
+                @"^(?:(?:public|private|protected|static|async|readonly|const)\s+)*(?:if|elif|else(?:\s+if)?|while|for|def|class|interface|try|catch|except|finally|get|set|go)\b"))
+            return true;
+
+        if (Regex.IsMatch(trimmed, @"^await\s+go\b"))
+            return true;
+
+        // Properties: Name -> Type {
+        return Regex.IsMatch(
+            trimmed,
+            @"^(?:(?:public|private|protected|static)\s+)*[A-Za-z_][A-Za-z0-9_]*\s*->\s*[^\{]+\{\s*$");
+    }
+
+    private static int FindCommentStart(string text)
+    {
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            if (c == '#')
+                return i;
+
+            if (c == '/' && i + 1 < text.Length)
+            {
+                if (text[i + 1] == '/')
+                    return i;
+
+                if (text[i + 1] == '*')
+                    return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static string StripTrailingComment(string line)
+    {
+        var index = FindCommentStart(line);
+        return index >= 0 ? line[..index] : line;
+    }
+
+    // Replaces comments with spaces while preserving string length and line
+    // breaks. Used by the import scanners so `import x # note` still works and
+    // match indices stay valid for source-line reporting.
+    private static string SanitizeComments(string source)
+    {
+        var lines = source.Split('\n');
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var index = FindCommentStart(lines[i]);
+
+            if (index >= 0)
+            {
+                lines[i] =
+                    lines[i][..index] +
+                    new string(' ', lines[i].Length - index);
+            }
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    private static void CopyString(
+        string source,
+        ref int index,
+        StringBuilder output)
+    {
+        var quote = source[index];
+        output.Append(quote);
+        index++;
+
+        bool escaped = false;
+
+        while (index < source.Length)
+        {
+            var c = source[index];
+            output.Append(c);
+
+            if (escaped)
+            {
+                escaped = false;
+                index++;
+                continue;
+            }
+
+            if (c == '\\')
+            {
+                escaped = true;
+                index++;
+                continue;
+            }
+
+            if (c == quote)
+            {
+                index++;
+                return;
+            }
+
+            index++;
+        }
+    }
+
+    private static void CopyToEndOfLine(
+        string source,
+        ref int index,
+        StringBuilder output)
+    {
+        while (index < source.Length && source[index] != '\n')
+        {
+            output.Append(source[index]);
+            index++;
+        }
+    }
+
+    private static void CopyBlockComment(
+        string source,
+        ref int index,
+        StringBuilder output)
+    {
+        if (index + 1 >= source.Length)
+            return;
+
+        output.Append("/*");
+        index += 2;
+
+        while (index < source.Length)
+        {
+            if (source[index] == '*' &&
+                index + 1 < source.Length &&
+                source[index + 1] == '/')
+            {
+                output.Append("*/");
+                index += 2;
+                return;
+            }
+
+            output.Append(source[index]);
+            index++;
+        }
+    }
+
+    private static int FindMatchingDelimiter(
+        string text,
+        int openIndex,
+        char open,
+        char close)
+    {
+        int depth = 0;
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        for (int i = openIndex; i < text.Length; i++)
+        {
+            var c = text[i];
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < text.Length && text[i + 1] == '/'))
+            {
+                while (i < text.Length && text[i] != '\n')
+                    i++;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            {
+                var end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (end < 0)
+                    return -1;
+                i = end + 1;
+                continue;
+            }
+
+            if (c == open)
+                depth++;
+            else if (c == close)
+            {
+                depth--;
+                if (depth == 0)
+                    return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static List<string> SplitTopLevelArguments(string arguments)
+    {
+        var result = new List<string>();
+
+        foreach (var part in SplitTopLevelCommaSeparated(arguments))
+        {
+            var trimmed = part.Trim();
+            if (trimmed.Length > 0)
+                result.Add(trimmed);
+        }
+
+        return result;
+    }
+
+    private static string NormalizeWriteCalls(string source)
+    {
+        var result = new StringBuilder(source.Length);
+        int i = 0;
+
+        while (i < source.Length)
+        {
+            var c = source[i];
+
+            if (c == '"' || c == '\'')
+            {
+                CopyString(source, ref i, result);
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < source.Length && source[i + 1] == '/'))
+            {
+                CopyToEndOfLine(source, ref i, result);
+                continue;
+            }
+
+            if (c == '/' && i + 1 < source.Length && source[i + 1] == '*')
+            {
+                CopyBlockComment(source, ref i, result);
+                continue;
+            }
+
+            if (IsWriteCallAt(source, i, out var openParen))
+            {
+                var closeParen = FindMatchingDelimiter(
+                    source,
+                    openParen,
+                    '(',
+                    ')'
+                );
+
+                if (closeParen >= 0)
+                {
+                    var arguments = source.Substring(
+                        openParen + 1,
+                        closeParen - openParen - 1
+                    );
+
+                    var argumentList = SplitTopLevelArguments(arguments);
+
+                    string replacement;
+
+                    if (argumentList.Count == 0)
+                    {
+                        replacement = "Console.WriteLine()";
+                    }
+                    else if (argumentList.Count == 1)
+                    {
+                        replacement =
+                            "Console.WriteLine(SharpThonRuntime.Format(" +
+                            argumentList[0] +
+                            "))";
+                    }
+                    else
+                    {
+                        replacement =
+                            "Console.WriteLine(SharpThonRuntime.FormatArgs(" +
+                            string.Join(", ", argumentList) +
+                            "))";
+                    }
+
+                    result.Append(replacement);
+                    i = closeParen + 1;
+                    continue;
+                }
+            }
+
+            result.Append(c);
+            i++;
+        }
+
+        return result.ToString();
+    }
+
+    private static bool IsWriteCallAt(string source, int index, out int openParen)
+    {
+        openParen = -1;
+
+        if (index + 5 > source.Length ||
+            !source.AsSpan(index, 5).SequenceEqual("Write"))
+            return false;
+
+        if (index > 0)
+        {
+            var previous = source[index - 1];
+
+            if (char.IsLetterOrDigit(previous) ||
+                previous == '_' ||
+                previous == '.')
+                return false;
+        }
+
+        // A user-defined function named Write is a declaration, not a call.
+        var prefix = source[..index].TrimEnd();
+        if (prefix.EndsWith("def", StringComparison.Ordinal))
+            return false;
+
+        var cursor = index + 5;
+
+        while (cursor < source.Length && char.IsWhiteSpace(source[cursor]))
+            cursor++;
+
+        if (cursor >= source.Length || source[cursor] != '(')
+            return false;
+
+        openParen = cursor;
+        return true;
+    }
+
+    private static string NormalizeFStrings(string source)
+    {
+        var result = new StringBuilder(source.Length);
+        int i = 0;
+
+        while (i < source.Length)
+        {
+            var c = source[i];
+
+            if (c == '"' || c == '\'')
+            {
+                CopyString(source, ref i, result);
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < source.Length && source[i + 1] == '/'))
+            {
+                CopyToEndOfLine(source, ref i, result);
+                continue;
+            }
+
+            if (c == '/' && i + 1 < source.Length && source[i + 1] == '*')
+            {
+                CopyBlockComment(source, ref i, result);
+                continue;
+            }
+
+            var isFString =
+                (c == 'f' || c == 'F') &&
+                i + 1 < source.Length &&
+                source[i + 1] == '"' &&
+                (i == 0 || !(char.IsLetterOrDigit(source[i - 1]) || source[i - 1] == '_'));
+
+            if (isFString)
+            {
+                result.Append('$');
+                result.Append('"');
+
+                int j = i + 2;
+                bool escaped = false;
+
+                while (j < source.Length)
+                {
+                    var ch = source[j];
+                    result.Append(ch);
+
+                    if (escaped)
+                    {
+                        escaped = false;
+                        j++;
+                        continue;
+                    }
+
+                    if (ch == '\\')
+                    {
+                        escaped = true;
+                        j++;
+                        continue;
+                    }
+
+                    if (ch == '"')
+                    {
+                        j++;
+                        break;
+                    }
+
+                    j++;
+                }
+
+                i = j;
+                continue;
+            }
+
+            result.Append(c);
+            i++;
+        }
+
+        return result.ToString();
+    }
+
+    private static string NormalizePythonInOperator(string source)
+    {
+        var lines = source.Split('\n');
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].TrimStart();
+
+            // `for item in items` and `from x import y` use `in` as syntax,
+            // not as the membership operator.
+            if (trimmed.StartsWith("for ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("from ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("import ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("require ", StringComparison.Ordinal))
+                continue;
+
+            var line = lines[i];
+            var original = line;
+
+            line = ReplaceMembershipOperator(
+                line,
+                @"(?<left>[A-Za-z_][A-Za-z0-9_.]*|""[^""]*""|-?\d+)" +
+                @"[ \t]+not[ \t]+in[ \t]+" +
+                @"(?<right>[A-Za-z_][A-Za-z0-9_.]*|\[[^\]]*\]|""[^""]*"")",
+                negate: true
+            );
+
+            line = ReplaceMembershipOperator(
+                line,
+                @"(?<left>[A-Za-z_][A-Za-z0-9_.]*|""[^""]*""|-?\d+)" +
+                @"[ \t]+in[ \t]+" +
+                @"(?<right>[A-Za-z_][A-Za-z0-9_.]*|\[[^\]]*\]|""[^""]*"")",
+                negate: false
+            );
+
+            if (line != original)
+                lines[i] = line;
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    private static string ReplaceMembershipOperator(
+        string line,
+        string pattern,
+        bool negate)
+    {
+        var regex = new Regex(pattern);
+
+        return regex.Replace(line, match =>
+        {
+            if (IsInsideStringOrComment(line, match.Index))
+                return match.Value;
+
+            var left = match.Groups["left"].Value;
+            var right = match.Groups["right"].Value;
+
+            var replacement =
+                $"SharpThonRuntime.Contains({right}, {left})";
+
+            return negate ? "!" + replacement : replacement;
+        });
+    }
+
+    private static string NormalizePythonOperators(string source)
+    {
+        source = NormalizePythonInOperator(source);
+
+        source = ReplaceOutsideStringsAndComments(
+            source,
+            @"\bis\s+not\s+null\b",
+            "!= null"
+        );
+
+        source = ReplaceOutsideStringsAndComments(
+            source,
+            @"\bis\s+null\b",
+            "== null"
+        );
+
+        source = ReplaceOutsideStringsAndComments(
+            source,
+            @"\band\b",
+            "&&"
+        );
+
+        source = ReplaceOutsideStringsAndComments(
+            source,
+            @"\bor\b",
+            "||"
+        );
+
+        source = ReplaceOutsideStringsAndComments(
+            source,
+            @"\bnot\b\s*",
+            "!"
+        );
+
+        return source;
+    }
+
+    private static string NormalizeNewTypeAliases(string source)
+    {
+        var regex = new Regex(
+            @"\bnew\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*<[^;\r\n(){}]*>)?\??)"
+        );
+
+        return ReplaceOutsideStringsAndComments(
+            source,
+            regex,
+            match =>
+            {
+                var type = match.Groups[1].Value;
+                return "new " + MapSharpThonTypeAliases(type);
+            }
+        );
+    }
+
+    private static string MapSharpThonTypeAliases(string type)
+    {
+        return Regex.Replace(
+            type,
+            @"\b(str|Any|set|tuple)\b",
+            match => match.Value switch
+            {
+                "str" => "string",
+                "Any" => "object",
+                "set" => "HashSet<object>",
+                "tuple" => "SharpThonTuple",
+                _ => match.Value
+            }
+        );
+    }
+
+    private static string NormalizeInlineDictionaryLiterals(string source)
+    {
+        var result = new StringBuilder(source.Length);
+        int i = 0;
+
+        while (i < source.Length)
+        {
+            var c = source[i];
+
+            if (c == '"' || c == '\'')
+            {
+                CopyString(source, ref i, result);
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < source.Length && source[i + 1] == '/'))
+            {
+                CopyToEndOfLine(source, ref i, result);
+                continue;
+            }
+
+            if (c == '/' && i + 1 < source.Length && source[i + 1] == '*')
+            {
+                CopyBlockComment(source, ref i, result);
+                continue;
+            }
+
+            if (c == '[' && IsAttributeLineAt(source, i))
+            {
+                var lineEnd = source.IndexOf('\n', i);
+                if (lineEnd < 0)
+                    lineEnd = source.Length;
+
+                result.Append(source[i..lineEnd]);
+                i = lineEnd;
+                continue;
+            }
+
+            if (c == '{' && IsValueLiteralStart(source, i))
+            {
+                var end = FindMatchingDelimiter(source, i, '{', '}');
+
+                if (end >= 0)
+                {
+                    var content = source.Substring(i + 1, end - i - 1);
+                    var replacement = BuildDictionaryOrSetExpression(content);
+
+                    if (replacement is not null)
+                    {
+                        result.Append(replacement);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+
+            result.Append(c);
+            i++;
+        }
+
+        return result.ToString();
+    }
+
+    private static bool IsAttributeLineAt(string source, int index)
+    {
+        var lineStart = source.LastIndexOf('\n', Math.Max(0, index - 1)) + 1;
+        var prefix = source[lineStart..index];
+
+        if (prefix.Trim().Length != 0)
+            return false;
+
+        var lineEnd = source.IndexOf('\n', index);
+        if (lineEnd < 0)
+            lineEnd = source.Length;
+
+        var line = StripTrailingComment(source[index..lineEnd]).Trim();
+
+        return line.StartsWith('[') &&
+               line.EndsWith(']');
+    }
+
+    private static bool IsValueLiteralStart(string source, int index)
+    {
+        int cursor = index - 1;
+
+        while (cursor >= 0 && char.IsWhiteSpace(source[cursor]))
+            cursor--;
+
+        if (cursor < 0)
+            return false;
+
+        var previous = source[cursor];
+
+        if (previous == '(' ||
+            previous == '[' ||
+            previous == ',' ||
+            previous == '=' ||
+            previous == ':' ||
+            previous == '?')
+            return true;
+
+        var prefix = source[..index].TrimEnd();
+
+        return prefix.EndsWith("return", StringComparison.Ordinal) ||
+               prefix.EndsWith("in", StringComparison.Ordinal);
+    }
+
+    private static string? BuildDictionaryOrSetExpression(string content)
+    {
+        content = content.Trim();
+
+        if (content.Length == 0)
+            return "new Dictionary<object, object>()";
+
+        var items = SplitTopLevelCommaSeparated(content)
+            .Select(x => x.Trim())
+            .Where(x => x.Length > 0)
+            .ToList();
+
+        if (items.Count == 0)
+            return "new Dictionary<object, object>()";
+
+        var entries = new List<(string Key, string Value)>();
+        int colonCount = 0;
+
+        foreach (var item in items)
+        {
+            var colon = FindTopLevelColon(item);
+
+            if (colon < 0)
+                continue;
+
+            colonCount++;
+
+            var key = item[..colon].Trim();
+            var value = item[(colon + 1)..].Trim();
+
+            if (key.Length == 0 || value.Length == 0)
+                return null;
+
+            entries.Add((key, value));
+        }
+
+        if (colonCount == 0)
+        {
+            var setItems = items.Select(NormalizeNestedLiteralValue);
+            return $"new HashSet<object> {{ {string.Join(", ", setItems)} }}";
+        }
+
+        if (colonCount != items.Count)
+            return null;
+
+        var convertedEntries = entries.Select(entry =>
+            $"[{NormalizeNestedLiteralValue(entry.Key)}] = " +
+            $"{NormalizeNestedLiteralValue(entry.Value)}");
+
+        return
+            "new Dictionary<object, object> " +
+            $"{{ {string.Join(", ", convertedEntries)} }}";
+    }
+
+    private static string NormalizeNestedLiteralValue(string value)
+    {
+        value = value.Trim();
+
+        if (value.StartsWith('[') &&
+            FindMatchingDelimiter(value, 0, '[', ']') == value.Length - 1)
+        {
+            return NormalizeInlineListLiteralsInLine(
+                value,
+                allowAttribute: false
+            );
+        }
+
+        if (value.StartsWith('{') &&
+            FindMatchingDelimiter(value, 0, '{', '}') == value.Length - 1)
+        {
+            var content = value[1..^1];
+            var nested = BuildDictionaryOrSetExpression(content);
+
+            if (nested is not null)
+                return nested;
+        }
+
+        return NormalizeInlineListLiteralsInLine(
+            value,
+            allowAttribute: false
+        );
+    }
+
+    private static int FindTopLevelColon(string text)
+    {
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        int braceDepth = 0;
+
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                continue;
+            }
+
+            if (c == '#' ||
+                (c == '/' && i + 1 < text.Length && text[i + 1] == '/'))
+                break;
+
+            switch (c)
+            {
+                case '(': parenDepth++; break;
+                case ')': parenDepth--; break;
+                case '[': bracketDepth++; break;
+                case ']': bracketDepth--; break;
+                case '{': braceDepth++; break;
+                case '}': braceDepth--; break;
+                case ':':
+                    if (parenDepth == 0 &&
+                        bracketDepth == 0 &&
+                        braceDepth == 0)
+                        return i;
+                    break;
+            }
+        }
+
+        return -1;
+    }
+
+    private static string ReplaceOutsideStringsAndComments(
+        string code,
+        Regex regex,
+        MatchEvaluator evaluator)
+    {
+        return regex.Replace(code, match =>
+        {
+            if (IsInsideStringOrComment(code, match.Index))
+                return match.Value;
+
+            return evaluator(match);
+        });
+    }
+
+    private sealed class IndentationFrame
+    {
+        public required int Indent { get; init; }
+        public bool IsClass { get; init; }
+    }
+
+    // Translates Python-style indentation blocks into braces:
+    //
+    //   if score > 10:                if (score > 10) {
+    //       Write("high")        ->       Write("high")
+    //   else:                         }
+    //       Write("low")                else {
+    //                                   Write("low")
+    //                               }
+    //
+    // Brace-based syntax keeps working exactly as before. The returned map
+    // contains one original source line per generated line so diagnostics
+    // still point at the .spy file.
+    private static (string Code, List<int> LineMap) NormalizeIndentation(
+        string source)
+    {
+        var lines = source.Split('\n');
+        var output = new List<string>(lines.Length);
+        var lineMap = new List<int>(lines.Length);
+        var frames = new Stack<IndentationFrame>();
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var raw = lines[i];
+            var trimmed = raw.Trim();
+            var indent = GetIndentationWidth(raw);
+
+            // Blank lines and comments never close a block.
+            if (trimmed.Length == 0 || IsCommentOnlyLine(trimmed))
+            {
+                output.Add(raw);
+                lineMap.Add(i + 1);
+                continue;
+            }
+
+            while (frames.Count > 0 && indent <= frames.Peek().Indent)
+            {
+                output.Add("}");
+                lineMap.Add(i + 1);
+                frames.Pop();
+            }
+
+            if (TryBuildPythonicHeader(
+                    trimmed,
+                    frames,
+                    out var header,
+                    out var isClass,
+                    out var inlineBody))
+            {
+                output.Add(new string(' ', indent) + header);
+                lineMap.Add(i + 1);
+
+                if (inlineBody is not null)
+                {
+                    foreach (var statement in SplitInlineStatements(inlineBody))
+                    {
+                        output.Add(new string(' ', indent + 4) + statement);
+                        lineMap.Add(i + 1);
+                    }
+
+                    output.Add("}");
+                    lineMap.Add(i + 1);
+                    continue;
+                }
+
+                frames.Push(new IndentationFrame
+                {
+                    Indent = indent,
+                    IsClass = isClass
+                });
+                continue;
+            }
+
+            // Inside a Pythonic class, `self`/`cls` map to C#'s implicit
+            // `this` because the receiver parameter is removed from methods.
+            var outputLine = frames.Any(frame => frame.IsClass)
+                ? ReplaceSelfReferences(raw)
+                : raw;
+
+            output.Add(outputLine);
+            lineMap.Add(i + 1);
+        }
+
+        while (frames.Count > 0)
+        {
+            output.Add("}");
+            lineMap.Add(Math.Max(1, lines.Length));
+            frames.Pop();
+        }
+
+        return (string.Join("\n", output), lineMap);
+    }
+
+    private static int GetIndentationWidth(string line)
+    {
+        int width = 0;
+
+        foreach (var c in line)
+        {
+            if (c == ' ')
+                width++;
+            else if (c == '\t')
+                width += 4;
+            else
+                break;
+        }
+
+        return width;
+    }
+
+    private static bool IsCommentOnlyLine(string trimmed)
+    {
+        return trimmed.StartsWith('#') ||
+               trimmed.StartsWith("//", StringComparison.Ordinal) ||
+               trimmed.StartsWith("/*", StringComparison.Ordinal) ||
+               trimmed.StartsWith('*');
+    }
+
+    private static bool TryBuildPythonicHeader(
+        string trimmedLine,
+        Stack<IndentationFrame> frames,
+        out string header,
+        out bool isClass,
+        out string? inlineBody)
+    {
+        header = "";
+        isClass = false;
+        inlineBody = null;
+
+        // A brace-style block header such as `class Dog : Animal {` also
+        // contains a top-level colon. Do not mistake its inheritance colon for
+        // a Python-style suite colon.
+        if (IsBlockHeaderLine(trimmedLine))
+            return false;
+
+        var commentIndex = FindCommentStart(trimmedLine);
+        var comment = commentIndex >= 0
+            ? trimmedLine[commentIndex..]
+            : "";
+        var code = commentIndex >= 0
+            ? trimmedLine[..commentIndex]
+            : trimmedLine;
+
+        code = code.TrimEnd();
+
+        // Find the suite colon at the top level. Colons inside parameter
+        // lists, type hints, strings, lists, and dictionaries are ignored.
+        var colonIndex = FindTopLevelColon(code);
+
+        if (colonIndex < 0)
+            return false;
+
+        var headerCode = code[..colonIndex].TrimEnd();
+        var inline = code[(colonIndex + 1)..].Trim();
+
+        if (headerCode.Length == 0)
+            return false;
+
+        if (inline.Length > 0)
+            inlineBody = inline;
+
+        code = headerCode;
+
+        var suffix = comment.Length > 0 ? " " + comment : "";
+
+        var conditional = Regex.Match(
+            code,
+            @"^(?<keyword>if|elif|while)\s+(?<condition>.+)$"
+        );
+
+        if (conditional.Success)
+        {
+            var keyword = conditional.Groups["keyword"].Value;
+            var condition = NormalizePythonicCondition(
+                conditional.Groups["condition"].Value
+            );
+
+            header = $"{keyword} ({condition}) {{{suffix}";
+            return true;
+        }
+
+        var elseIf = Regex.Match(
+            code,
+            @"^else\s+if\s+(?<condition>.+)$"
+        );
+
+        if (elseIf.Success)
+        {
+            var condition = NormalizePythonicCondition(
+                elseIf.Groups["condition"].Value
+            );
+
+            header = $"elif ({condition}) {{{suffix}";
+            return true;
+        }
+
+        if (code == "else")
+        {
+            header = $"else {{{suffix}";
+            return true;
+        }
+
+        var forLoop = Regex.Match(
+            code,
+            @"^for\s+(?<variable>[A-Za-z_][A-Za-z0-9_]*)\s+in\s+(?<expression>.+)$"
+        );
+
+        if (forLoop.Success)
+        {
+            header =
+                $"for ({forLoop.Groups["variable"].Value} in " +
+                $"{forLoop.Groups["expression"].Value.Trim()}) {{{suffix}";
+            return true;
+        }
+
+        var function = Regex.Match(
+            code,
+            @"^(?<modifiers>(?:(?:public|private|protected|static|async)\s+)*)" +
+            @"def\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*" +
+            @"(?<parameters>\(.*\))\s*" +
+            @"(?:->\s*(?<returnType>.+))?$"
+        );
+
+        if (function.Success)
+        {
+            var insideClass = frames.Any(frame => frame.IsClass);
+            var parameters = MaybeRemovePythonicSelfParameter(
+                function.Groups["parameters"].Value,
+                insideClass
+            );
+
+            var returnType = function.Groups["returnType"].Success
+                ? $" -> {function.Groups["returnType"].Value.Trim()}"
+                : "";
+
+            header =
+                $"{function.Groups["modifiers"].Value}" +
+                $"def {function.Groups["name"].Value}{parameters}" +
+                $"{returnType} {{{suffix}";
+            return true;
+        }
+
+        var classDecl = Regex.Match(
+            code,
+            @"^(?<modifiers>(?:(?:public|private|protected|static)\s+)*)" +
+            @"(?<keyword>class|interface)\s+" +
+            @"(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*" +
+            @"(?<bases>\([^)]*\))?$"
+        );
+
+        if (classDecl.Success)
+        {
+            var bases = classDecl.Groups["bases"].Success
+                ? classDecl.Groups["bases"].Value.Trim()[1..^1].Trim()
+                : "";
+
+            var inheritance = bases.Length > 0
+                ? $" : {bases}"
+                : "";
+
+            header =
+                $"{classDecl.Groups["modifiers"].Value}" +
+                $"{classDecl.Groups["keyword"].Value} " +
+                $"{classDecl.Groups["name"].Value}{inheritance} {{{suffix}";
+
+            isClass = classDecl.Groups["keyword"].Value == "class";
+            return true;
+        }
+
+        if (code == "try")
+        {
+            header = $"try {{{suffix}";
+            return true;
+        }
+
+        var catchClause = Regex.Match(
+            code,
+            @"^(?:except|catch)\s*(?<specifier>.*)$"
+        );
+
+        if (catchClause.Success)
+        {
+            var specifier = catchClause.Groups["specifier"].Value.Trim();
+
+            if (specifier.Length == 0)
+            {
+                header = $"catch {{{suffix}";
+                return true;
+            }
+
+            var asMatch = Regex.Match(
+                specifier,
+                @"^(?<type>[A-Za-z_][A-Za-z0-9_.]*)\s+as\s+" +
+                @"(?<name>[A-Za-z_][A-Za-z0-9_]*)$"
+            );
+
+            if (asMatch.Success)
+            {
+                header =
+                    $"catch ({asMatch.Groups["type"].Value} as " +
+                    $"{asMatch.Groups["name"].Value}) {{{suffix}";
+                return true;
+            }
+
+            var pythonAsMatch = Regex.Match(
+                specifier,
+                @"^(?<type>[A-Za-z_][A-Za-z0-9_.]*)\s+" +
+                @"(?<name>[A-Za-z_][A-Za-z0-9_]*)$"
+            );
+
+            if (pythonAsMatch.Success)
+            {
+                header =
+                    $"catch ({pythonAsMatch.Groups["type"].Value} as " +
+                    $"{pythonAsMatch.Groups["name"].Value}) {{{suffix}";
+                return true;
+            }
+
+            if (Regex.IsMatch(specifier, @"^[A-Za-z_][A-Za-z0-9_.]*$"))
+            {
+                header = $"catch ({specifier}) {{{suffix}";
+                return true;
+            }
+
+            return false;
+        }
+
+        if (code == "finally")
+        {
+            header = $"finally {{{suffix}";
+            return true;
+        }
+
+        if (code == "get")
+        {
+            header = $"get {{{suffix}";
+            return true;
+        }
+
+        var setAccessor = Regex.Match(
+            code,
+            @"^set\s*(?:\([^)]*\))?$"
+        );
+
+        if (setAccessor.Success)
+        {
+            header = $"set (value) {{{suffix}";
+            return true;
+        }
+
+        if (code == "go")
+        {
+            header = $"go {{{suffix}";
+            return true;
+        }
+
+        if (code == "await go")
+        {
+            header = $"await go {{{suffix}";
+            return true;
+        }
+
+        // Property: Name -> Type:
+        var property = Regex.Match(
+            code,
+            @"^(?<modifiers>(?:(?:public|private|protected|static)\s+)*)" +
+            @"(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*->\s*(?<type>.+)$"
+        );
+
+        if (property.Success)
+        {
+            // Inline property bodies would need a get accessor; keep the
+            // existing multi-line form for properties.
+            if (inlineBody is not null)
+                return false;
+
+            header =
+                $"{property.Groups["modifiers"].Value}" +
+                $"{property.Groups["name"].Value} -> " +
+                $"{property.Groups["type"].Value.Trim()} {{{suffix}";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static List<string> SplitInlineStatements(string body)
+    {
+        var result = new List<string>();
+        var current = new StringBuilder();
+
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        int braceDepth = 0;
+        bool inString = false;
+        char quote = '\0';
+        bool escaped = false;
+
+        foreach (var c in body)
+        {
+            if (inString)
+            {
+                current.Append(c);
+
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (c == quote)
+                    inString = false;
+
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                inString = true;
+                quote = c;
+                current.Append(c);
+                continue;
+            }
+
+            switch (c)
+            {
+                case '(': parenDepth++; break;
+                case ')': parenDepth--; break;
+                case '[': bracketDepth++; break;
+                case ']': bracketDepth--; break;
+                case '{': braceDepth++; break;
+                case '}': braceDepth--; break;
+                case ';':
+                    if (parenDepth == 0 &&
+                        bracketDepth == 0 &&
+                        braceDepth == 0)
+                    {
+                        var statement = current.ToString().Trim();
+
+                        if (statement.Length > 0)
+                            result.Add(statement);
+
+                        current.Clear();
+                        continue;
+                    }
+                    break;
+            }
+
+            current.Append(c);
+        }
+
+        var last = current.ToString().Trim();
+
+        if (last.Length > 0)
+            result.Add(last);
+
+        return result;
+    }
+
+    private static string NormalizePythonicCondition(string condition)
+    {
+        condition = condition.Trim();
+
+        // The header template adds exactly one pair of parentheses. If the
+        // source already wrote them, strip the outer pair first so we do not
+        // generate `if ((condition))`.
+        if (condition.StartsWith('(') &&
+            FindMatchingDelimiter(condition, 0, '(', ')') == condition.Length - 1)
+        {
+            return condition[1..^1].Trim();
+        }
+
+        return condition;
+    }
+
+    private static string MaybeRemovePythonicSelfParameter(
+        string parameters,
+        bool insideClass)
+    {
+        if (!insideClass ||
+            !parameters.StartsWith('(') ||
+            !parameters.EndsWith(')'))
+            return parameters;
+
+        var inner = parameters[1..^1];
+        var parts = SplitTopLevelCommaSeparated(inner);
+
+        if (parts.Count == 0)
+            return parameters;
+
+        var first = parts[0].Trim();
+
+        if (!Regex.IsMatch(first, @"^(?:self|cls)\s*(?::|$)"))
+            return parameters;
+
+        parts.RemoveAt(0);
+
+        return "(" + string.Join(", ", parts) + ")";
+    }
+
+    private static string ReplaceSelfReferences(string line)
+    {
+        line = ReplaceOutsideStringsAndComments(
+            line,
+            @"\bself\b",
+            "this"
+        );
+
+        line = ReplaceOutsideStringsAndComments(
+            line,
+            @"\bcls\b",
+            "this"
+        );
+
+        return line;
     }
 
     private static string NormalizePostfixFunctionReturnTypes(string source)
@@ -3123,61 +5522,122 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
     private static string NormalizeInlineListLiterals(string source)
     {
-        var result = new StringBuilder(source.Length);
+        var lines = source.Split('\n');
 
-        for (int i = 0; i < source.Length; i++)
+        for (int i = 0; i < lines.Length; i++)
         {
-            // A list used as a dictionary value must stay in its original
-            // SharpThon form so Parser.DictionaryLiteral can consume it
-            // recursively. If we normalize it first, the value becomes a
-            // C# collection initializer that ValueLiteral does not parse as
-            // a nested collection, which can make the whole dictionary fall
-            // through to SetLiteral and produce malformed C#.
-            bool isDictionaryValueList = IsAfterDictionaryColon(source, i);
+            lines[i] = NormalizeInlineListLiteralsInLine(
+                lines[i],
+                allowAttribute: true
+            );
+        }
 
-            if (source[i] != '[' || IsIndexerBracket(source, i) || isDictionaryValueList)
+        return string.Join("\n", lines);
+    }
+
+    private static string NormalizeInlineListLiteralsInLine(
+        string source,
+        bool allowAttribute)
+    {
+        var result = new StringBuilder(source.Length);
+        int i = 0;
+
+        while (i < source.Length)
+        {
+            var c = source[i];
+
+            if (c == '"' || c == '\'')
             {
-                result.Append(source[i]);
+                CopyString(source, ref i, result);
                 continue;
             }
 
-            int end = FindMatchingBracket(source, i, '[', ']');
-            if (end < 0)
+            if (c == '#' ||
+                (c == '/' && i + 1 < source.Length && source[i + 1] == '/'))
             {
-                result.Append(source[i]);
+                CopyToEndOfLine(source, ref i, result);
                 continue;
             }
 
-            var content = source[(i + 1)..end];
-            var normalizedContent = NormalizeInlineListLiterals(content);
+            if (c == '/' && i + 1 < source.Length && source[i + 1] == '*')
+            {
+                CopyBlockComment(source, ref i, result);
+                continue;
+            }
 
-            // Lists can span multiple source lines. After converting the
-            // brackets recursively, collapse those newlines so the generated
-            // expression is parsed as one value by the line parser. Otherwise
-            // each nested line can be mistaken for a separate C# statement and
-            // FormatResults() appends stray semicolons to collection items.
-            normalizedContent = Regex.Replace(
-                normalizedContent,
-                @"\s*\r?\n\s*",
-                " "
-            ).Trim();
+            if (c == '[')
+            {
+                // Attribute lines are passed through untouched. They are not
+                // list literals, even though they start with '['.
+                if (allowAttribute && IsAttributeLine(source))
+                {
+                    result.Append(source[i..]);
+                    break;
+                }
 
-            // Preserve useful element types for untyped list literals. This is
-            // important for LINQ: `numbers = [1, 2, 3]` must become a
-            // `List<int>`, otherwise a lambda parameter is inferred as object
-            // and expressions such as `x % 2` cannot compile. Mixed/unknown
-            // lists intentionally remain `List<object?>`.
-            var elementType = InferNormalizedListElementType(normalizedContent);
+                // A list used as a dictionary value must stay in its original
+                // SharpThon form so Parser.DictionaryLiteral can consume it
+                // recursively. If we normalize it first, the value becomes a
+                // C# collection initializer that ValueLiteral does not parse as
+                // a nested collection, which can make the whole dictionary fall
+                // through to SetLiteral and produce malformed C#.
+                if (IsIndexerBracket(source, i) ||
+                    IsAfterDictionaryColon(source, i))
+                {
+                    result.Append(c);
+                    i++;
+                    continue;
+                }
 
-            result.Append("new List<")
-                  .Append(elementType)
-                  .Append("> { ")
-                  .Append(normalizedContent)
-                  .Append(" }");
-            i = end;
+                int end = FindMatchingDelimiter(source, i, '[', ']');
+                if (end < 0)
+                {
+                    result.Append(c);
+                    i++;
+                    continue;
+                }
+
+                var content = source[(i + 1)..end];
+                var normalizedContent = NormalizeInlineListLiteralsInLine(
+                    content,
+                    allowAttribute: false
+                );
+
+                // Multi-line lists are normally joined before this stage.
+                // Keep this guard for direct callers (for example the LSP).
+                normalizedContent = Regex.Replace(
+                    normalizedContent,
+                    @"\s*\r?\n\s*",
+                    " "
+                ).Trim();
+
+                // Preserve useful element types for untyped list literals. This is
+                // important for LINQ: `numbers = [1, 2, 3]` must become a
+                // `List<int>`, otherwise a lambda parameter is inferred as object
+                // and expressions such as `x % 2` cannot compile. Mixed/unknown
+                // lists intentionally remain `List<object?>`.
+                var elementType = InferNormalizedListElementType(normalizedContent);
+
+                result.Append("new List<")
+                      .Append(elementType)
+                      .Append("> { ")
+                      .Append(normalizedContent)
+                      .Append(" }");
+                i = end + 1;
+                continue;
+            }
+
+            result.Append(c);
+            i++;
         }
 
         return result.ToString();
+    }
+
+    private static bool IsAttributeLine(string line)
+    {
+        var trimmed = StripTrailingComment(line).Trim();
+        return trimmed.StartsWith('[') && trimmed.EndsWith(']');
     }
 
     private static bool IsAfterDictionaryColon(string source, int index)
@@ -3510,12 +5970,8 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     private static string RemoveLineComment(
         string line)
     {
-        var index = line.IndexOf("//");
-
-        if (index >= 0)
-            return line[..index];
-
-        return line;
+        // String-aware; a `//` or `#` inside a string is not a comment.
+        return StripTrailingComment(line);
     }
 
     private static string ReplaceInferredFunctionReturnType(
@@ -3580,8 +6036,15 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     ? trimmed.Split("//")[0].Trim()
                     : trimmed;
 
+            // Attribute lines are complete on their own and must not get a
+            // trailing semicolon.
+            var isAttribute =
+                codePart.StartsWith('[') &&
+                codePart.EndsWith(']');
+
             if (
                 string.IsNullOrEmpty(codePart) ||
+                isAttribute ||
                 codePart.EndsWith(';') ||
                 codePart.EndsWith('{') ||
                 codePart.EndsWith('}')

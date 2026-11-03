@@ -1,0 +1,10 @@
+from "./fixtures/math" import add, multiply
+import "./fixtures/math" as math
+
+def run() {
+    Write("[Relative Imports]")
+    Write(add(2, 3))
+    Write(multiply(2, 3))
+    Write(math.add(10, 20))
+    Write("[Relative Imports Passed]")
+}

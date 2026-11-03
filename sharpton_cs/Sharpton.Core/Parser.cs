@@ -56,6 +56,108 @@ public static class SharpThonParser
         return $"Func<{types}, dynamic>";
     }
 
+    private static string BuildFunctionParameter(
+        string name,
+        IOption<string> type,
+        IOption<string> defaultValue)
+    {
+        string csharpType;
+
+        if (type.IsDefined)
+        {
+            csharpType = MapTypeName(type.Get());
+        }
+        else if (defaultValue.IsDefined)
+        {
+            // Optional parameters need a concrete type for the default value
+            // to be a valid C# constant.
+            csharpType = InferDefaultParameterType(defaultValue.Get());
+        }
+        else
+        {
+            // Untyped parameters must support SharpThon operators at runtime
+            // (for example x + y and x * y). Using object makes those
+            // expressions invalid C#, while dynamic preserves the language's
+            // untyped behavior.
+            csharpType = "dynamic";
+        }
+
+        var suffix = defaultValue.IsDefined
+            ? $" = {defaultValue.Get()}"
+            : "";
+
+        return $"{csharpType} {name}{suffix}";
+    }
+
+    private static string InferDefaultParameterType(string value)
+    {
+        value = value.Trim();
+
+        if (value.Length >= 2 &&
+            value.StartsWith("\"") &&
+            value.EndsWith("\""))
+            return "string";
+
+        if (value is "true" or "false")
+            return "bool";
+
+        if (Regex.IsMatch(value, @"^-?\d+$"))
+            return "int";
+
+        if (Regex.IsMatch(value, @"^-?\d+\.\d+[fF]?$"))
+        {
+            return value.EndsWith("f", StringComparison.OrdinalIgnoreCase)
+                ? "float"
+                : "double";
+        }
+
+        if (value is "null" or "None")
+            return "object?";
+
+        return "dynamic";
+    }
+
+    private static string BuildForLoop(string variableName, string restOfLine)
+    {
+        var text = restOfLine.Trim();
+        var headerMatch = Regex.Match(
+            text,
+            @"^(?<expression>.*)\)\s*\{\s*(?:(?://|#).*)?$"
+        );
+
+        if (!headerMatch.Success)
+            return $"foreach (var {variableName} in {text.TrimEnd(')', '{', ' ')} ) {{";
+
+        var expression = headerMatch.Groups["expression"].Value.Trim();
+
+        if (IsCountExpression(expression))
+        {
+            return
+                $"foreach (var {variableName} in " +
+                $"Enumerable.Range(0, {expression})) {{";
+        }
+
+        return
+            $"foreach (var {variableName} in " +
+            $"SharpThonRuntime.Iterate({expression})) {{";
+    }
+
+    // `for (item in collection)` iterates the collection. `range(...)` is the
+    // explicit form for a dynamic count.
+    private static bool IsCountExpression(string expression)
+    {
+        expression = expression.Trim();
+
+        if (Regex.IsMatch(expression, @"^\d+$"))
+            return true;
+
+        if (Regex.IsMatch(expression, @"^\d+(?:\s*[+\-*/]\s*\d+)+$"))
+            return true;
+
+        return expression.StartsWith("SharpThonBuiltins.len(", StringComparison.Ordinal) ||
+               expression.StartsWith("len(", StringComparison.Ordinal);
+    }
+
     private static string BuildListLiteral(string content)
     {
         // Empty list
@@ -137,6 +239,10 @@ public static class SharpThonParser
             return BuildFuncType(paramCount);
         }
 
+        // `var x = null` is not valid C# because the type cannot be inferred.
+        if (value.Trim() is "null" or "None")
+            return "object?";
+
         return "var";
     }
 
@@ -183,13 +289,18 @@ public static class SharpThonParser
     private static readonly Parser<string> ReadonlyModifier =
         Parse.String("readonly").Text().Token();
 
+    private static readonly Parser<string> StaticModifier =
+        Parse.String("static").Text().Token();
+
     private static readonly Parser<IEnumerable<string>> VariableModifiers =
         from access in AccessModifier.Optional()
+        from staticKw in StaticModifier.Optional()
         from constKw in ConstModifier.Optional()
         from readonlyKw in ReadonlyModifier.Optional()
         select new[]
         {
             access.GetOrElse(""),
+            staticKw.IsDefined ? "static" : "",
             constKw.IsDefined ? "const" : "",
             readonlyKw.IsDefined ? "readonly" : ""
         }.Where(x => !string.IsNullOrEmpty(x));
@@ -241,10 +352,33 @@ public static class SharpThonParser
                 from close in Parse.Char('>').Token()
                 select args.ToList()
             ).Optional()
-            select genericArgs.IsDefined
+            from nullable in Parse.Char('?').Token().Optional()
+            let baseType = genericArgs.IsDefined
                 ? $"{MapTypeName(name)}<{string.Join(", ", genericArgs.Get())}>"
                 : MapTypeName(name)
+            select baseType + (nullable.IsDefined ? "?" : "")
         );
+
+    // Field declaration without an initializer:
+    //
+    //   public name: str
+    //   private age: int
+    //   static Count: int
+    //   readonly _host: str
+    //
+    // A field with an initializer is handled by VariableDecl.
+    public static readonly Parser<string> FieldDeclaration =
+        from access in AccessModifier.Optional()
+        from staticKw in Parse.String("static").Token().Optional()
+        from readonlyKw in Parse.String("readonly").Token().Optional()
+        from name in Identifier
+        from colon in Parse.Char(':').Token()
+        from type in TypeName
+        select
+            $"{(access.IsDefined ? access.Get() + " " : "public ")}" +
+            $"{(staticKw.IsDefined ? "static " : "")}" +
+            $"{(readonlyKw.IsDefined ? "readonly " : "")}" +
+            $"{type} {name};";
 
     // Constructor-shaped values are parsed separately from generic values.
     // Whether the name is actually a class is resolved by Transpiler using
@@ -848,11 +982,44 @@ public static class SharpThonParser
         from openBrace in Parse.Char('{').Token()
         select "set {";
 
+    // Balanced condition fragments. The old implementation stopped at the
+    // first ')' which broke conditions such as `if (a && (b || c))`.
+    private static readonly Parser<string> QuotedConditionString =
+        from open in Parse.Char('"')
+        from content in Parse.CharExcept('"').Many().Text()
+        from close in Parse.Char('"')
+        select "\"" + content + "\"";
+
+    // Character literals such as ')' and '"' must be consumed as a unit or
+    // they would be mistaken for the condition's closing parenthesis.
+    private static readonly Parser<string> QuotedConditionChar =
+        from open in Parse.Char('\'')
+        from content in Parse.CharExcept('\'').Many().Text()
+        from close in Parse.Char('\'')
+        select "'" + content + "'";
+
+    private static readonly Parser<string> ParenthesizedCondition =
+        Parse.Ref(() =>
+            from open in Parse.Char('(')
+            from content in ConditionPart.Many()
+            from close in Parse.Char(')')
+            select open + string.Concat(content) + close
+        );
+
+    private static readonly Parser<string> ConditionPart =
+        Parse.Ref(() => QuotedConditionChar)
+            .Or(Parse.Ref(() => QuotedConditionString))
+            .Or(Parse.Ref(() => ParenthesizedCondition))
+            .Or(Parse.CharExcept("()\"'\n\r").AtLeastOnce().Text());
+
+    private static readonly Parser<string> Condition =
+        ConditionPart.Many().Select(parts => string.Concat(parts));
+
     // If
     public static readonly Parser<string> IfStatement = 
         from ifKw in Parse.String("if").Token()
         from openP in Parse.Char('(').Token()
-        from condition in Parse.CharExcept(")").AtLeastOnce().Text()
+        from condition in Condition
         from closeP in Parse.Char(')').Token()
         select $"if ({condition}) {{";
 
@@ -860,7 +1027,7 @@ public static class SharpThonParser
     public static readonly Parser<string> ElifStatement = 
         from elifKw in Parse.String("elif").Token()
         from openP in Parse.Char('(').Token()
-        from condition in Parse.CharExcept(")").AtLeastOnce().Text()
+        from condition in Condition
         from closeP in Parse.Char(')').Token()
         select $"else if ({condition}) {{";
 
@@ -895,21 +1062,28 @@ public static class SharpThonParser
         from body in Parse.CharExcept(";\n\r").AtLeastOnce().Text()
         select BuildLambda(parameters, body.Trim());
 
-    // Range-based For Loop
-    public static readonly Parser<string> ForLoop = 
+    // Range/collection-based For Loop:
+    //
+    //   for (i in 5)              -> foreach (var i in Enumerable.Range(0, 5))
+    //   for (i in range(5))       -> foreach (var i in SharpThonBuiltins.range(5))
+    //   for (item in items)       -> foreach (var item in items)
+    //   for (i in len(items))     -> foreach (var i in Enumerable.Range(0, len(items)))
+    //
+    // The whole remainder of the line is parsed so nested parentheses (for
+    // example `range(5)` or `data["key"]`) are not cut short.
+    public static readonly Parser<string> ForLoop =
         from forKw in Parse.String("for").Token()
         from openP in Parse.Char('(').Token()
         from varName in Identifier
         from inKw in Parse.String("in").Token()
-        from range in Number
-        from closeP in Parse.Char(')').Token()
-        select $"foreach (var {varName} in Enumerable.Range(0, {range})) {{";
+        from rest in Parse.CharExcept("\n\r").Many().Text()
+        select BuildForLoop(varName, rest);
 
     // While Loop
     public static readonly Parser<string> WhileLoop = 
         from whileKw in Parse.String("while").Token()
         from openP in Parse.Char('(').Token()
-        from condition in Parse.CharExcept(")").AtLeastOnce().Text()
+        from condition in Condition
         from closeP in Parse.Char(')').Token()
         select $"while ({condition}) {{";
 
@@ -938,19 +1112,15 @@ public static class SharpThonParser
                 select t
             ).Optional()
 
-            select type.IsDefined
-                ? $"{(
-                    type.Get() == "str"
-                        ? "string"
-                        : type.Get() == "Any"
-                            ? "object"
-                            : type.Get()
-                )} {param}"
-                // Untyped parameters must support SharpThon operators at
-                // runtime (for example x + y and x * y). Using object makes
-                // those expressions invalid C#, while dynamic preserves the
-                // language's untyped behavior.
-                : $"dynamic {param}"
+            from defaultValue in (
+                from eqSign in Parse.Char('=').Token()
+
+                from defaultValueText in Parse.CharExcept(",)\n\r").AtLeastOnce().Text()
+
+                select defaultValueText.Trim()
+            ).Optional()
+
+            select BuildFunctionParameter(param, type, defaultValue)
 
         ).DelimitedBy(Parse.Char(',').Token()).Optional()
 
@@ -1060,6 +1230,38 @@ public static class SharpThonParser
         from value in Parse.CharExcept("\n\r").Many().Text()
         select $"return {value.Trim()};";
 
+    // Pass (Python placeholder statement)
+    public static readonly Parser<string> PassStatement =
+        from passKw in Parse.String("pass").Token()
+        select "";
+
+    // Raise (Python-style):
+    //   raise "message"          -> throw new System.Exception("message");
+    //   raise SomeException(...) -> throw new SomeException(...);
+    //   raise                    -> throw;
+    public static readonly Parser<string> RaiseStatement =
+        from raiseKw in Parse.String("raise").Token()
+        from value in Parse.CharExcept("\n\r").Many().Text()
+        select BuildRaiseStatement(value.Trim());
+
+    private static string BuildRaiseStatement(string value)
+    {
+        if (value.Length == 0)
+            return "throw;";
+
+        if (value.StartsWith("new ", StringComparison.Ordinal))
+            return $"throw {value};";
+
+        if (Regex.IsMatch(
+                value,
+                @"^[A-Za-z_][A-Za-z0-9_.]*\s*\("))
+        {
+            return $"throw new {value};";
+        }
+
+        return $"throw new System.Exception({value});";
+    }
+
     // Class / interface declarations
     //
     // Supports: class Dog
@@ -1141,12 +1343,23 @@ public static class SharpThonParser
         select $"await Task.Run(() => {call.Trim().TrimEnd(';')});";
 
 
+    // Attribute line: [Serializable], [JsonRpcMethod(Methods.InitializeName)]
+    // Kept as a pass-through C# attribute.
+    public static readonly Parser<string> AttributeLine =
+        from open in Parse.Char('[').Token()
+        from body in Parse.CharExcept("]\n\r").Many().Text()
+        from close in Parse.Char(']').Token()
+        select $"[{body.Trim()}]";
+
     // Line
     public static readonly Parser<string> Line =
-        ImportStatement
+        AttributeLine
+            .Or(ImportStatement)
             .Or(AwaitGoStatement)
             .Or(GoStatement)
             .Or(ReturnStatement)
+            .Or(RaiseStatement)
+            .Or(PassStatement)
             .Or(WriteCall)
             .Or(PropertyDecl)
             .Or(GetAccessor)
@@ -1160,7 +1373,10 @@ public static class SharpThonParser
             .Or(ListLiteral)
             .Or(TupleLiteral)
             .Or(SetLiteral)
+            // VariableDecl must come before FieldDeclaration: both can match
+            // `name: Type`, but only VariableDecl consumes `= value`.
             .Or(VariableDecl)
+            .Or(FieldDeclaration)
             .Or(FunctionDecl)
             .Or(IfStatement)
             .Or(ElifStatement)

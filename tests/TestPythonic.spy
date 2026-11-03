@@ -1,0 +1,64 @@
+class PythonicAnimal:
+    name: str
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def speak(self) -> str:
+        return "..."
+
+class PythonicDog(PythonicAnimal):
+    def __init__(self, name: str):
+        super().__init__(name)
+
+    def speak(self) -> str:
+        return self.name + " says woof"
+
+def classify(value: int) -> str:
+    if value > 0: return "positive"
+    if value < 0:
+        return "negative"
+    else:
+        return "zero"
+
+def run() {
+    Write("[Pythonic]")
+
+    dog = PythonicDog("Rex")
+    Write(dog.speak())
+
+    Write(classify(1))
+    Write(classify(-1))
+    Write(classify(0))
+
+    total = 0
+    for i in range(5):
+        if i == 2:
+            continue
+        total += i
+    Write(total)
+
+    for item in [10, 20]:
+        Write(item)
+
+    data = {"a": 1, "b": 2}
+    for key in data:
+        Write(key)
+
+    if 2 in [1, 2, 3] and "x" not in data:
+        Write("membership works")
+
+    try:
+        raise "boom"
+    except Exception as ex:
+        Write("caught")
+    finally:
+        Write("finally done")
+
+    count = 0
+    while count < 2:
+        count += 1
+    Write(count)
+
+    Write("[Pythonic Passed]")
+}

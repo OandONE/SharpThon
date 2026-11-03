@@ -110,21 +110,21 @@ public static class SharpThonBuiltins
         };
     }
 
-    public static List<long> range(long stop) => RangeCore(0, stop, 1);
-    public static List<long> range(long start, long stop) => RangeCore(start, stop, 1);
-    public static List<long> range(long start, long stop, long step) => RangeCore(start, stop, step);
+    public static List<int> range(long stop) => RangeCore(0, stop, 1);
+    public static List<int> range(long start, long stop) => RangeCore(start, stop, 1);
+    public static List<int> range(long start, long stop, long step) => RangeCore(start, stop, step);
 
-    private static List<long> RangeCore(long start, long stop, long step)
+    private static List<int> RangeCore(long start, long stop, long step)
     {
         if (step == 0)
             throw new System.ArgumentException("range() arg 3 must not be zero");
 
-        var result = new List<long>();
+        var result = new List<int>();
         if (step > 0)
         {
             for (var value = start; value < stop; value += step)
             {
-                result.Add(value);
+                result.Add(checked((int)value));
                 if (value > long.MaxValue - step) break;
             }
         }
@@ -132,7 +132,7 @@ public static class SharpThonBuiltins
         {
             for (var value = start; value > stop; value += step)
             {
-                result.Add(value);
+                result.Add(checked((int)value));
                 if (value < long.MinValue - step) break;
             }
         }
@@ -199,6 +199,14 @@ public static class SharpThonBuiltins
         return items.Aggregate((a, b) => Compare(a, b) <= 0 ? a : b)!;
     }
 
+    public static dynamic min(object? first, object? second, params object?[] rest)
+    {
+        object? result = Compare(first, second) <= 0 ? first : second;
+        foreach (var item in rest)
+            if (Compare(item, result) < 0) result = item;
+        return result!;
+    }
+
     public static dynamic max(dynamic values)
     {
         EnsureEnumerable(values, nameof(max));
@@ -207,12 +215,22 @@ public static class SharpThonBuiltins
         return items.Aggregate((a, b) => Compare(a, b) >= 0 ? a : b)!;
     }
 
+    public static dynamic max(object? first, object? second, params object?[] rest)
+    {
+        object? result = Compare(first, second) >= 0 ? first : second;
+        foreach (var item in rest)
+            if (Compare(item, result) > 0) result = item;
+        return result!;
+    }
+
     public static dynamic sum(dynamic values, object? start = null)
     {
         EnsureEnumerable(values, nameof(sum));
         dynamic total = start ?? 0;
+        // `item` is statically typed as object; convert it to dynamic so `+=`
+        // binds against the runtime type of `total`.
         foreach (var item in (IEnumerable)values)
-            total += item;
+            total += (dynamic)item!;
         return total;
     }
 

@@ -1,0 +1,47 @@
+[Serializable]
+class RoadmapConfig:
+    host = "localhost"
+    port: int = 8080
+    static created = 0
+
+    def __init__(self):
+        RoadmapConfig.created += 1
+
+    def describe(self) -> str: return f"{host}:{port}"
+
+def join_parts(a: str, b: str, sep: str = "-") -> str {
+    return a + sep + b
+}
+
+def run() {
+    Write("[Roadmap Features]")
+
+    config = RoadmapConfig()
+    Write(config.describe())
+    Write(RoadmapConfig.created)
+
+    Write(join_parts("a", "b"))
+    Write(join_parts("a", "b", "+"))
+
+    result = join_parts(
+        "x",
+        "y"
+    )
+    Write(result)
+
+    name = "  Ali  "
+    Write(name.strip().upper())
+
+    items = [3, 1, 2]
+    items.append(4)
+    items.sort()
+    Write(items)
+
+    maybe: str? = None
+    if maybe is None:
+        Write("none")
+
+    Write(len({"a": 1}))
+
+    Write("[Roadmap Features Passed]")
+}
