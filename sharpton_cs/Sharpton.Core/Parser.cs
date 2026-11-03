@@ -1340,7 +1340,9 @@ public static class SharpThonParser
         from awaitKw in Parse.String("await").Token()
         from goKw in Parse.String("go").Token()
         from call in Parse.CharExcept("\n\r").AtLeastOnce().Text()
-        select $"await Task.Run(() => {call.Trim().TrimEnd(';')});";
+        // SharpThon functions are synchronous, so block on the task instead of
+        // emitting `await` inside a non-async method.
+        select $"Task.Run(() => {call.Trim().TrimEnd(';')}).GetAwaiter().GetResult();";
 
 
     // Attribute line: [Serializable], [JsonRpcMethod(Methods.InitializeName)]

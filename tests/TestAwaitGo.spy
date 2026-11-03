@@ -1,0 +1,7 @@
+def run() {
+    Write("[Await Go]")
+    Write("before")
+    await go Write("awaited")
+    Write("after")
+    Write("[Await Go Passed]")
+}

@@ -1017,7 +1017,7 @@ This transpiles to:
 Task.Run(() => do_something());
 ```
 
-Use `await go` when the task should be awaited:
+Use `await go` when the task should be completed before continuing:
 
 ```spy
 await go do_something()
@@ -1026,8 +1026,12 @@ await go do_something()
 This transpiles to:
 
 ```csharp
-await Task.Run(() => do_something());
+Task.Run(() => do_something()).GetAwaiter().GetResult();
 ```
+
+SharpThon functions are synchronous, so `await go` blocks the current
+function. It works both at the top level and inside functions. Full
+`async`/`await` functions are still on the roadmap.
 
 **Block support:**
 

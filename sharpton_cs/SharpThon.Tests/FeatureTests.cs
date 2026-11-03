@@ -459,6 +459,20 @@ public sealed class CliFeatureTests
     }
 
     [Fact]
+    public void AwaitGoExpression_WorksInsideFunctions()
+    {
+        var output = Run(
+            "def run() {\n" +
+            "    Write(\"before\")\n" +
+            "    await go Write(\"awaited\")\n" +
+            "    Write(\"after\")\n" +
+            "}\n" +
+            "run()\n");
+
+        Assert.Contains("awaited", output);
+    }
+
+    [Fact]
     public void ImportWithTrailingComment_LoadsTheModule()
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

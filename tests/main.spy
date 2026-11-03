@@ -21,6 +21,7 @@ import TestRelativeImports
 import TestMixedSyntax
 import TestMemberAccess
 import TestAttributes
+import TestAwaitGo
 
 using System.Linq
 
@@ -53,6 +54,7 @@ def main() {
     TestMixedSyntax.run()
     TestMemberAccess.run()
     TestAttributes.run()
+    TestAwaitGo.run()
 
     Write("================================")
     Write("        ALL TESTS PASSED")
