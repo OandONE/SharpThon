@@ -1,0 +1,24 @@
+async def compute(value: int) -> int:
+    await Task.Delay(5)
+    return value * 2
+
+class AsyncWorker:
+    async def compute(self, value: int) -> int:
+        await Task.Delay(1)
+        return value + 1
+
+async def run_async():
+    result = await compute(21)
+    Write(result)
+
+    worker = AsyncWorker()
+    Write(await worker.compute(41))
+
+    go:
+        await Task.Delay(1)
+        Write("async background")
+
+    await Task.Delay(20)
+    Write("async done")
+
+await run_async()

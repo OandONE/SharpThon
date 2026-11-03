@@ -56,6 +56,18 @@ public static class SharpThonParser
         return $"Func<{types}, dynamic>";
     }
 
+    private static string BuildFunctionModifierPrefix(
+        IEnumerable<string> modifiers)
+    {
+        var parts = modifiers
+            .Where(modifier => modifier != "async")
+            .ToList();
+
+        return parts.Count == 0
+            ? "static "
+            : string.Join(" ", parts) + " ";
+    }
+
     private static string BuildFunctionParameter(
         string name,
         IOption<string> type,
@@ -291,6 +303,14 @@ public static class SharpThonParser
 
     private static readonly Parser<string> StaticModifier =
         Parse.String("static").Text().Token();
+
+    private static readonly Parser<IEnumerable<string>> FunctionModifiers =
+        Parse.String("public").Text().Token()
+            .Or(Parse.String("private").Text().Token())
+            .Or(Parse.String("protected").Text().Token())
+            .Or(Parse.String("static").Text().Token())
+            .Or(Parse.String("async").Text().Token())
+            .Many();
 
     private static readonly Parser<IEnumerable<string>> VariableModifiers =
         from access in AccessModifier.Optional()
@@ -1089,13 +1109,7 @@ public static class SharpThonParser
 
     // Function
     public static readonly Parser<string> FunctionDecl =
-        from modifier in
-            Parse.String("public")
-                .Or(Parse.String("private"))
-                .Or(Parse.String("static"))
-                .Text()
-                .Token()
-                .Optional()
+        from modifiers in FunctionModifiers
 
         from defKw in Parse.String("def").Token()
         from name in Identifier
@@ -1134,11 +1148,7 @@ public static class SharpThonParser
             select t
         ).Optional()
 
-        select $"{(
-            modifier.IsDefined
-                ? modifier.Get() + " "
-                : "static "
-        )}{(
+        select $"{BuildFunctionModifierPrefix(modifiers)}{(
             returnType.IsDefined
                 ? (
                     returnType.Get() == "str"
@@ -1340,9 +1350,15 @@ public static class SharpThonParser
         from awaitKw in Parse.String("await").Token()
         from goKw in Parse.String("go").Token()
         from call in Parse.CharExcept("\n\r").AtLeastOnce().Text()
-        // SharpThon functions are synchronous, so block on the task instead of
-        // emitting `await` inside a non-async method.
+        // `await go` keeps its blocking behavior for synchronous callers.
+        // Use `await async_function()` inside `async def` for real awaiting.
         select $"Task.Run(() => {call.Trim().TrimEnd(';')}).GetAwaiter().GetResult();";
+
+    // General await statement inside an async function / top-level script.
+    public static readonly Parser<string> AwaitStatement =
+        from awaitKw in Parse.String("await").Token()
+        from expression in Parse.CharExcept("\n\r").AtLeastOnce().Text()
+        select $"await {expression.Trim().TrimEnd(';')};";
 
 
     // Attribute line: [Serializable], [JsonRpcMethod(Methods.InitializeName)]
@@ -1358,6 +1374,7 @@ public static class SharpThonParser
         AttributeLine
             .Or(ImportStatement)
             .Or(AwaitGoStatement)
+            .Or(AwaitStatement)
             .Or(GoStatement)
             .Or(ReturnStatement)
             .Or(RaiseStatement)

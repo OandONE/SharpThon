@@ -1,0 +1,5 @@
+import async_helper
+
+async def main():
+    Write(await async_helper.compute(21))
+

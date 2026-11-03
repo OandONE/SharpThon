@@ -73,6 +73,7 @@ if age == 16:
 * ✅ String interpolation — `f"Hello {name}"` → `$"Hello {name}"`
 * ✅ `try/catch/finally` — supports exception types and aliases
 * ✅ Async tasks — `go` and `await go` for simple asynchronous execution
+* ✅ Async functions — `async def`, `await`, `Task` / `Task<T>`, and top-level `await`
 * ✅ C-style `for` loops — `for (i = 0; i < 10; i++)`
 * ✅ Python-style error messages — compile and runtime errors mapped to `.spy` lines
 * ✅ Clear import errors — missing files and circular imports are reported clearly
@@ -1003,6 +1004,42 @@ finally {
 }
 ```
 
+### Async Functions
+
+SharpThon supports real `Task`-based async functions:
+
+```spy
+async def compute(value: int) -> int:
+    await Task.Delay(10)
+    return value * 2
+
+class Worker:
+    async def compute(self, value: int) -> int:
+        await Task.Delay(1)
+        return value + 1
+
+async def run():
+    result = await compute(21)
+    Write(result)
+
+    worker = Worker()
+    Write(await worker.compute(41))
+
+await run()
+```
+
+- `async def` becomes an `async Task` / `async Task<T>` method.
+- `await` works as a statement, in assignments, conditions, and call arguments.
+- Top-level `await` is supported; when imports are present, the generated
+  `main()` becomes async automatically.
+- Async class methods work with `self`/`cls`.
+- `go { ... }` blocks use async lambdas, so `await` inside them is valid.
+- `await go` remains a blocking helper for synchronous callers. Inside
+  `async def`, prefer `await async_function()`.
+
+Async generators, async lambdas, `async for`, and `async with` are not
+implemented yet.
+
 ### Async Tasks
 
 Use `go` to run an operation in the background without waiting for it to complete.
@@ -1377,7 +1414,8 @@ SharpThon/
 | Better circular import reporting                | ✅ Complete |
 | Official documentation (website, PDF)           | ❌          |
 | Python UX libraries via `require` (`os`, `json`, `re`, `sys`, `random`, `math`, `time`) | ✅ Complete |
-| Full `async` / `await` support                  | ❌          |
+| Full `async` / `await` support                  | ✅ Complete |
+| Async generators / `async for` / `async with`   | ❌          |
 | Self-hosting                                    | ❌          |
 | NuGet package                                   | ✅ Complete |
 

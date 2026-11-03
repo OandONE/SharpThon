@@ -165,20 +165,35 @@ public class Transpiler
         bool hasUserMain = split.MemberLines.Any(line =>
             Regex.IsMatch(
                 line.Trim(),
-                @"^(?:(?:public|private|protected|static)\s+)*void\s+main\s*\("
+                @"^(?:(?:public|private|protected|static|async)\s+)*(?:void|Task(?:<[^>]+>)?)\s+main\s*\("
             ));
+
+        bool userMainIsAsync = split.MemberLines.Any(line =>
+            Regex.IsMatch(
+                line.Trim(),
+                @"\basync\b.*\bTask\b.*\bmain\s*\("
+            ));
+
+        bool mainIsAsync = hasUserMain
+            ? userMainIsAsync
+            : split.MainLines.Any(line =>
+                Regex.IsMatch(line, @"\bawait\b"));
 
         var result = new StringBuilder();
         result.AppendLine(string.Join("\n", usingLines));
 
         // Entry point for top-level SharpThon statements.
-        result.AppendLine("SharpThonProgram.main();");
+        result.AppendLine(mainIsAsync
+            ? "SharpThonProgram.main().GetAwaiter().GetResult();"
+            : "SharpThonProgram.main();");
         result.AppendLine("public static class SharpThonProgram");
         result.AppendLine("{");
 
         if (!hasUserMain)
         {
-            result.AppendLine("public static void main()");
+            result.AppendLine(mainIsAsync
+                ? "public static async Task main()"
+                : "public static void main()");
             result.AppendLine("{");
             result.AppendLine(string.Join("\n", split.MainLines));
             result.AppendLine("}");
@@ -187,12 +202,14 @@ public class Transpiler
         foreach (var memberLine in split.MemberLines)
         {
             var line = memberLine;
-            if (Regex.IsMatch(line.Trim(), @"^(?:public\s+)?static\s+void\s+main\s*\("))
+            if (Regex.IsMatch(
+                    line.Trim(),
+                    @"^(?:(?:public|private|protected)\s+)?static\s+(?:(?:async)\s+)?(?:void|Task(?:<[^>]+>)?)\s+main\s*\("))
             {
-                line = line.Replace(
-                    "static void main(",
-                    "public static void main(",
-                    StringComparison.Ordinal
+                line = Regex.Replace(
+                    line,
+                    @"^(\s*)(?:(?:public|private|protected)\s+)?static\s+",
+                    "$1public static "
                 );
             }
 
@@ -263,8 +280,19 @@ public class Transpiler
         bool hasUserMain = pairSplit.MemberLines.Any(pair =>
             Regex.IsMatch(
                 pair.Line.Trim(),
-                @"^(?:(?:public|private|protected|static)\s+)*void\s+main\s*\("
+                @"^(?:(?:public|private|protected|static|async)\s+)*(?:void|Task(?:<[^>]+>)?)\s+main\s*\("
             ));
+
+        bool userMainIsAsync = pairSplit.MemberLines.Any(pair =>
+            Regex.IsMatch(
+                pair.Line.Trim(),
+                @"\basync\b.*\bTask\b.*\bmain\s*\("
+            ));
+
+        bool mainIsAsync = hasUserMain
+            ? userMainIsAsync
+            : pairSplit.MainLines.Any(pair =>
+                Regex.IsMatch(pair.Line, @"\bawait\b"));
 
         var newCode = new List<string>();
         var newSourceLines = new List<int>();
@@ -272,7 +300,9 @@ public class Transpiler
         newCode.AddRange(usingPairs.Select(x => x.Line));
         newSourceLines.AddRange(usingPairs.Select(x => x.Source));
 
-        newCode.Add("SharpThonProgram.main();");
+        newCode.Add(mainIsAsync
+            ? "SharpThonProgram.main().GetAwaiter().GetResult();"
+            : "SharpThonProgram.main();");
         newSourceLines.Add(1);
         newCode.Add("public static class SharpThonProgram");
         newSourceLines.Add(1);
@@ -281,7 +311,9 @@ public class Transpiler
 
         if (!hasUserMain)
         {
-            newCode.Add("public static void main()");
+            newCode.Add(mainIsAsync
+                ? "public static async Task main()"
+                : "public static void main()");
             newSourceLines.Add(1);
             newCode.Add("{");
             newSourceLines.Add(1);
@@ -294,12 +326,14 @@ public class Transpiler
         foreach (var pair in pairSplit.MemberLines)
         {
             var line = pair.Line;
-            if (Regex.IsMatch(line.Trim(), @"^(?:public\s+)?static\s+void\s+main\s*\("))
+            if (Regex.IsMatch(
+                    line.Trim(),
+                    @"^(?:(?:public|private|protected)\s+)?static\s+(?:(?:async)\s+)?(?:void|Task(?:<[^>]+>)?)\s+main\s*\("))
             {
-                line = line.Replace(
-                    "static void main(",
-                    "public static void main(",
-                    StringComparison.Ordinal
+                line = Regex.Replace(
+                    line,
+                    @"^(\s*)(?:(?:public|private|protected)\s+)?static\s+",
+                    "$1public static "
                 );
             }
 
@@ -2174,10 +2208,10 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                 //
                 // await Task.Run(() => {
                 //
-                string wrapper =
-                    isAwait
-                        ? "Task.Run(() => {"
-                        : "Task.Run(() => {";
+                // Use an async lambda so await expressions inside the block
+                // are valid; Task.Run still returns Task for both sync and
+                // async bodies.
+                string wrapper = "Task.Run(async () => {";
 
                 AddOutput(wrapper, SourceLineAt(lineNumber));
                 UpdateClassBlockDepth(code); // opening brace of go block
@@ -2334,6 +2368,14 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                                     inferredType
                                 );
                         }
+
+                        // Async function return type wrapping
+
+                        innerResult = WrapAsyncFunction(
+                            blockCode,
+                            innerResult,
+                            currentInterface
+                        );
 
                         // Variable declaration / assignment handling
 
@@ -2588,6 +2630,14 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                         );
                 }
 
+                // Async function return type wrapping
+
+                result = WrapAsyncFunction(
+                    code,
+                    result,
+                    currentInterface
+                );
+
                 // Variable declarations / assignments
 
                 result =
@@ -2830,10 +2880,13 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
     private static bool HasExplicitStaticModifier(string code)
     {
-        return Regex.IsMatch(
+        var match = Regex.Match(
             code,
-            @"^(?:(?:public|private|protected)\s+)*static\s+def\b"
+            @"^((?:(?:public|private|protected|static|async)\s+)*)def\b"
         );
+
+        return match.Success &&
+               Regex.IsMatch(match.Groups[1].Value, @"\bstatic\b");
     }
 
     private static HashSet<string> GetDeclaredClasses(string source)
@@ -2878,7 +2931,9 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         string code,
         string? currentClass)
     {
-        if (currentClass is null || !IsFunctionDeclaration(code))
+        if (currentClass is null ||
+            IsAsyncFunctionDeclaration(code) ||
+            !IsFunctionDeclaration(code))
             return false;
 
         var functionName = ExtractFunctionName(code);
@@ -3079,12 +3134,57 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     // emits a normal method (`static object User(...)`). Convert it to a real
     // C# constructor by removing the return type. An explicit non-void return
     // type is left untouched.
+    // async def foo() -> int   =>   async Task<int> foo()
+    // async def foo()          =>   async Task foo()
+    private static string WrapAsyncFunction(
+        string sourceCode,
+        string transpiledCode,
+        string? currentInterface)
+    {
+        if (currentInterface is not null ||
+            !IsAsyncFunctionDeclaration(sourceCode))
+            return transpiledCode;
+
+        var match = Regex.Match(
+            transpiledCode,
+            @"^(?<indent>\s*)" +
+            @"(?<modifiers>(?:(?:public|private|protected|static)\s+)*)" +
+            @"(?<type>[A-Za-z_][A-Za-z0-9_<>,\[\]\?\.]*)\s+" +
+            @"(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\("
+        );
+
+        if (!match.Success)
+            return transpiledCode;
+
+        var type = match.Groups["type"].Value;
+
+        var asyncType = type switch
+        {
+            "void" => "Task",
+            "Task" => "Task",
+            _ when type.StartsWith("Task<", StringComparison.Ordinal) => type,
+            _ => $"Task<{type}>"
+        };
+
+        var suffixStart =
+            match.Groups["type"].Index +
+            match.Groups["type"].Length;
+
+        var rest = transpiledCode[suffixStart..].TrimStart();
+
+        return
+            $"{match.Groups["indent"].Value}" +
+            $"{match.Groups["modifiers"].Value}" +
+            $"async {asyncType} {rest}";
+    }
+
     private static string NormalizeConstructor(
         string sourceCode,
         string transpiledCode,
         string? currentClass)
     {
-        if (currentClass is null)
+        if (currentClass is null ||
+            IsAsyncFunctionDeclaration(sourceCode))
             return transpiledCode;
 
         var sourceWithoutComment = StripTrailingComment(sourceCode);
@@ -6145,8 +6245,19 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         return Regex.IsMatch(
             code,
-            @"^(?:(?:public|private|protected|static)\s+)*def\s+[A-Za-z_][A-Za-z0-9_]*\s*\("
+            @"^(?:(?:public|private|protected|static|async)\s+)*def\s+[A-Za-z_][A-Za-z0-9_]*\s*\("
         );
+    }
+
+    private static bool IsAsyncFunctionDeclaration(string code)
+    {
+        var match = Regex.Match(
+            StripTrailingComment(code),
+            @"^((?:(?:public|private|protected|static|async)\s+)*)def\b"
+        );
+
+        return match.Success &&
+               Regex.IsMatch(match.Groups[1].Value, @"\basync\b");
     }
 
     private static string InferFunctionReturnType(
@@ -6585,10 +6696,16 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
     private static bool HasExplicitAccessModifier(string code)
     {
-        return Regex.IsMatch(
+        var match = Regex.Match(
             code,
-            @"^(?:(?:public|private|protected)\s+)(?:static\s+)?def\b"
+            @"^((?:(?:public|private|protected|static|async)\s+)*)def\b"
         );
+
+        return match.Success &&
+               Regex.IsMatch(
+                   match.Groups[1].Value,
+                   @"\b(?:public|private|protected)\b"
+               );
     }
 
     private static bool IsTypeDeclaration(string code)
