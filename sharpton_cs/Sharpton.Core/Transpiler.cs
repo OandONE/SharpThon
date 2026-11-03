@@ -4775,12 +4775,23 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         var output = new List<string>(lines.Length);
         var lineMap = new List<int>(lines.Length);
         var frames = new Stack<IndentationFrame>();
+        var braceClassDepths = new Stack<int>();
+        var braceDepth = 0;
 
         for (int i = 0; i < lines.Length; i++)
         {
             var raw = lines[i];
             var trimmed = raw.Trim();
             var indent = GetIndentationWidth(raw);
+
+            // Pop classes whose closing brace was already consumed.
+            while (braceClassDepths.Count > 0 &&
+                   braceDepth < braceClassDepths.Peek())
+            {
+                braceClassDepths.Pop();
+            }
+
+            var insideBraceClass = braceClassDepths.Count > 0;
 
             // Blank lines and comments never close a block.
             if (trimmed.Length == 0 || IsCommentOnlyLine(trimmed))
@@ -4800,6 +4811,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             if (TryBuildPythonicHeader(
                     trimmed,
                     frames,
+                    insideBraceClass,
                     out var header,
                     out var isClass,
                     out var inlineBody))
@@ -4828,14 +4840,25 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                 continue;
             }
 
-            // Inside a Pythonic class, `self`/`cls` map to C#'s implicit
-            // `this` because the receiver parameter is removed from methods.
-            var outputLine = frames.Any(frame => frame.IsClass)
-                ? ReplaceSelfReferences(raw)
+            // Inside a class, `self`/`cls` map to C#'s implicit `this`
+            // because the receiver parameter is removed from methods. This
+            // also covers Pythonic methods written inside brace-style classes.
+            var outputLine = insideBraceClass
+                ? NormalizeBraceMethodSelfParameter(raw, insideClass: true)
                 : raw;
+
+            if (frames.Any(frame => frame.IsClass) || insideBraceClass)
+                outputLine = ReplaceSelfReferences(outputLine);
 
             output.Add(outputLine);
             lineMap.Add(i + 1);
+
+            GetLineDepths(raw, out _, out _, out var braceNet);
+            braceDepth += braceNet;
+
+            // A brace-style class opens a tracked class body.
+            if (IsBraceClassDeclaration(raw) && braceNet > 0)
+                braceClassDepths.Push(braceDepth);
         }
 
         while (frames.Count > 0)
@@ -4846,6 +4869,57 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         }
 
         return (string.Join("\n", output), lineMap);
+    }
+
+    private static bool IsBraceClassDeclaration(string line)
+    {
+        var code = StripTrailingComment(line).Trim();
+
+        if (!Regex.IsMatch(
+                code,
+                @"^(?:(?:public|private|protected|static|abstract|sealed|partial)\s+)*class\s+[A-Za-z_][A-Za-z0-9_]*"))
+            return false;
+
+        return CountBraces(code, '{') > CountBraces(code, '}');
+    }
+
+    private static string NormalizeBraceMethodSelfParameter(
+        string line,
+        bool insideClass)
+    {
+        if (!insideClass)
+            return line;
+
+        var commentIndex = FindCommentStart(line);
+        var comment = commentIndex >= 0 ? line[commentIndex..] : "";
+        var code = commentIndex >= 0 ? line[..commentIndex] : line;
+
+        var defIndex = code.IndexOf("def ", StringComparison.Ordinal);
+        if (defIndex < 0)
+            return line;
+
+        var open = code.IndexOf('(', defIndex);
+        if (open < 0)
+            return line;
+
+        var close = FindMatchingDelimiter(code, open, '(', ')');
+        if (close < 0)
+            return line;
+
+        var parameters = code[open..(close + 1)];
+        var normalized = MaybeRemovePythonicSelfParameter(
+            parameters,
+            insideClass: true
+        );
+
+        if (normalized == parameters)
+            return line;
+
+        return
+            code[..open] +
+            normalized +
+            code[(close + 1)..] +
+            comment;
     }
 
     private static int GetIndentationWidth(string line)
@@ -4876,6 +4950,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     private static bool TryBuildPythonicHeader(
         string trimmedLine,
         Stack<IndentationFrame> frames,
+        bool insideBraceClass,
         out string header,
         out bool isClass,
         out string? inlineBody)
@@ -4980,7 +5055,9 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         if (function.Success)
         {
-            var insideClass = frames.Any(frame => frame.IsClass);
+            var insideClass =
+                insideBraceClass ||
+                frames.Any(frame => frame.IsClass);
             var parameters = MaybeRemovePythonicSelfParameter(
                 function.Groups["parameters"].Value,
                 insideClass

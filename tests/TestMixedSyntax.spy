@@ -1,0 +1,24 @@
+class MixedPerson {
+    name: str
+
+    def __init__(self, name: str) {
+        self.name = name
+    }
+
+    def greet(self) -> str {
+        return "Hi " + self.name
+    }
+
+    def py_greet(self) -> str:
+        return "Py " + self.name
+}
+
+def run() {
+    Write("[Mixed Syntax]")
+
+    person = MixedPerson("Ali")
+    Write(person.greet())
+    Write(person.py_greet())
+
+    Write("[Mixed Syntax Passed]")
+}

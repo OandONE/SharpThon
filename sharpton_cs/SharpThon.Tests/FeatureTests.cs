@@ -165,6 +165,24 @@ public sealed class TranspilerFeatureTests
     }
 
     [Fact]
+    public void SelfWorksInsideBraceStyleClasses()
+    {
+        var code = Transpile(
+            "class Person {\n" +
+            "    name: str\n" +
+            "    def __init__(self, name: str) {\n" +
+            "        self.name = name\n" +
+            "    }\n" +
+            "    def greet(self) -> str:\n" +
+            "        return \"Hi \" + self.name\n" +
+            "}\n");
+
+        Assert.Contains("public Person(string name) {", code);
+        Assert.Contains("this.name = name;", code);
+        Assert.Contains("return \"Hi \" + this.name;", code);
+    }
+
+    [Fact]
     public void StaticClassFields_ArePublicAndTyped()
     {
         var code = Transpile(

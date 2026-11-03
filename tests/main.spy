@@ -18,6 +18,7 @@ import TestLinqLambda, TestInterface
 import TestPythonic
 import TestRoadmapFeatures
 import TestRelativeImports
+import TestMixedSyntax
 
 using System.Linq
 
@@ -47,6 +48,7 @@ def main() {
     TestPythonic.run()
     TestRoadmapFeatures.run()
     TestRelativeImports.run()
+    TestMixedSyntax.run()
 
     Write("================================")
     Write("        ALL TESTS PASSED")

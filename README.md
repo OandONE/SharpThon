@@ -104,7 +104,7 @@ if age == 16:
 * ✅ Public-by-default class fields — match the Python mental model; use `private`/`protected` explicitly when needed
 * ✅ Attribute syntax — `[Serializable]`, `[Obsolete("...")]`, and other C# attributes
 * ✅ Python constructors — `def __init__(self, ...)` and `def ClassName(...)`
-* ✅ `self` / `cls` — inside Python-style classes they map to C# `this`
+* ✅ `self` / `cls` — accepted in methods inside both Python-style and brace-style classes
 * ✅ Parent constructor calls — `Animal(name)` becomes `: base(name)`
 * ✅ Multi-line calls and collections — split arguments, lists, and dictionaries over several lines
 * ✅ Inline collection literals — `len({"a": 1})`, `zip([1, 2], [3, 4])`
@@ -404,7 +404,8 @@ Write(p.greet())
 
 - `def __init__(...)` and `def ClassName(...)` both declare a constructor.
 - `self` and `cls` are optional; when present in a method signature they are
-  removed and `self.x` / `cls.x` map to `this.x`.
+  removed and `self.x` / `cls.x` map to `this.x`. This works in both
+  Python-style and brace-style classes.
 - Fields declared without an access modifier are public, matching Python.
   Add `private`, `protected`, or `public` explicitly to override this.
 - A parent constructor can be called as the first statement of a subclass
