@@ -14,6 +14,19 @@ class PythonicDog(PythonicAnimal):
     def speak(self) -> str:
         return self.name + " says woof"
 
+interface IPythonicAnimal:
+    def speak(self) -> str:
+        pass
+    def move(distance: int) -> None:
+        pass
+
+class PythonicCat(IPythonicAnimal):
+    def speak(self) -> str:
+        return "Meow"
+
+    def move(distance: int) -> None:
+        Write(distance)
+
 def classify(value: int) -> str:
     if value > 0: return "positive"
     if value < 0:
@@ -26,6 +39,10 @@ def run() {
 
     dog = PythonicDog("Rex")
     Write(dog.speak())
+
+    cat = PythonicCat()
+    Write(cat.speak())
+    cat.move(2)
 
     Write(classify(1))
     Write(classify(-1))

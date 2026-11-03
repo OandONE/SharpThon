@@ -432,6 +432,24 @@ class Dog(Animal):
         self.name = name
 ```
 
+Interfaces can use the same indentation style. Method bodies are treated as
+declarations and ignored:
+
+```spy
+interface IAnimal:
+    def speak(self) -> str:
+        pass
+    def move(distance: int) -> None:
+        pass
+
+class Cat(IAnimal):
+    def speak(self) -> str:
+        return "Meow"
+
+    def move(distance: int) -> None:
+        Write(distance)
+```
+
 ### Python-Style Loops
 
 ```spy

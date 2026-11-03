@@ -4754,6 +4754,11 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     {
         public required int Indent { get; init; }
         public bool IsClass { get; init; }
+        public bool IsInterface { get; init; }
+
+        // Interface method bodies are not emitted; their indented lines are
+        // treated as part of the declaration and skipped.
+        public bool SuppressOutput { get; init; }
     }
 
     // Translates Python-style indentation blocks into braces:
@@ -4793,6 +4798,15 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
             var insideBraceClass = braceClassDepths.Count > 0;
 
+            // Interface method bodies are declarations only; skip their
+            // indented content.
+            if (frames.Count > 0 &&
+                frames.Peek().SuppressOutput &&
+                indent > frames.Peek().Indent)
+            {
+                continue;
+            }
+
             // Blank lines and comments never close a block.
             if (trimmed.Length == 0 || IsCommentOnlyLine(trimmed))
             {
@@ -4803,9 +4817,13 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
             while (frames.Count > 0 && indent <= frames.Peek().Indent)
             {
+                var frame = frames.Pop();
+
+                if (frame.SuppressOutput)
+                    continue;
+
                 output.Add("}");
                 lineMap.Add(i + 1);
-                frames.Pop();
             }
 
             if (TryBuildPythonicHeader(
@@ -4814,10 +4832,22 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     insideBraceClass,
                     out var header,
                     out var isClass,
+                    out var isInterface,
+                    out var suppressBody,
                     out var inlineBody))
             {
                 output.Add(new string(' ', indent) + header);
                 lineMap.Add(i + 1);
+
+                if (suppressBody)
+                {
+                    frames.Push(new IndentationFrame
+                    {
+                        Indent = indent,
+                        SuppressOutput = true
+                    });
+                    continue;
+                }
 
                 if (inlineBody is not null)
                 {
@@ -4835,7 +4865,8 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                 frames.Push(new IndentationFrame
                 {
                     Indent = indent,
-                    IsClass = isClass
+                    IsClass = isClass,
+                    IsInterface = isInterface
                 });
                 continue;
             }
@@ -4863,9 +4894,13 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         while (frames.Count > 0)
         {
+            var frame = frames.Pop();
+
+            if (frame.SuppressOutput)
+                continue;
+
             output.Add("}");
             lineMap.Add(Math.Max(1, lines.Length));
-            frames.Pop();
         }
 
         return (string.Join("\n", output), lineMap);
@@ -4953,10 +4988,14 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         bool insideBraceClass,
         out string header,
         out bool isClass,
+        out bool isInterface,
+        out bool suppressBody,
         out string? inlineBody)
     {
         header = "";
         isClass = false;
+        isInterface = false;
+        suppressBody = false;
         inlineBody = null;
 
         // A brace-style block header such as `class Dog : Animal {` also
@@ -5055,9 +5094,14 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         if (function.Success)
         {
+            var insideInterface =
+                frames.Any(frame => frame.IsInterface);
+
             var insideClass =
                 insideBraceClass ||
+                insideInterface ||
                 frames.Any(frame => frame.IsClass);
+
             var parameters = MaybeRemovePythonicSelfParameter(
                 function.Groups["parameters"].Value,
                 insideClass
@@ -5066,6 +5110,18 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             var returnType = function.Groups["returnType"].Success
                 ? $" -> {function.Groups["returnType"].Value.Trim()}"
                 : "";
+
+            // Interface methods are declarations. Emit them without a body
+            // and ignore any indented `pass`/`...` lines.
+            if (insideInterface)
+            {
+                header =
+                    $"{function.Groups["modifiers"].Value}" +
+                    $"def {function.Groups["name"].Value}{parameters}" +
+                    $"{returnType}{suffix}";
+                suppressBody = true;
+                return true;
+            }
 
             header =
                 $"{function.Groups["modifiers"].Value}" +
@@ -5098,6 +5154,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                 $"{classDecl.Groups["name"].Value}{inheritance} {{{suffix}";
 
             isClass = classDecl.Groups["keyword"].Value == "class";
+            isInterface = classDecl.Groups["keyword"].Value == "interface";
             return true;
         }
 

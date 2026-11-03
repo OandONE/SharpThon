@@ -165,6 +165,21 @@ public sealed class TranspilerFeatureTests
     }
 
     [Fact]
+    public void PythonicInterfaceMethods_AreDeclarations()
+    {
+        var code = Transpile(
+            "interface IAnimal:\n" +
+            "    def speak(self) -> str:\n" +
+            "        pass\n" +
+            "    def move(distance: int) -> None:\n" +
+            "        pass\n");
+
+        Assert.Contains("string speak();", code);
+        Assert.Contains("void move(int distance);", code);
+        Assert.DoesNotContain("pass", code);
+    }
+
+    [Fact]
     public void SelfWorksInsideBraceStyleClasses()
     {
         var code = Transpile(
