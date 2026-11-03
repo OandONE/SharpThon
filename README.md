@@ -118,11 +118,8 @@ if age == 16:
 ### Future Goals
 
 * Full C# / .NET interoperability
-* Interfaces
-* Generics
 * Advanced C# type support
 * External .NET library support
-* NuGet package support
 * Self-hosting compiler
 
 SharpThon aims to become a lightweight .NET development language
@@ -195,6 +192,23 @@ dotnet build
 ```
 
 SharpThon targets **.NET 8** and runs on platforms supported by .NET, including Windows, Linux, and macOS.
+
+### Install as a .NET tool
+
+```bash
+dotnet tool install --global SharpThon.Cli
+sharpton hello.spy
+```
+
+The compiler is also available as the `SharpThon.Core` NuGet package for
+embedding the transpiler in other tools.
+
+Build the packages locally with:
+
+```bash
+dotnet pack sharpton_cs/Sharpton.Core -c Release
+dotnet pack sharpton_cs/Sharpton.Cli -c Release
+```
 
 ---
 
@@ -1340,7 +1354,7 @@ SharpThon/
 | Python UX libraries via `require` (`os`, `json`, `re`, `sys`, `random`, `math`, `time`) | ✅ Complete |
 | Full `async` / `await` support                  | ❌          |
 | Self-hosting                                    | ❌          |
-| NuGet package                                   | ❌          |
+| NuGet package                                   | ✅ Complete |
 
 ---
 

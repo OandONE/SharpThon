@@ -6,6 +6,12 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <PackageId>SharpThon.Core</PackageId>
+    <Description>SharpThon compiler core: a Python-like language that transpiles to C#.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Sprache" Version="2.3.1" />
   </ItemGroup>

@@ -1,0 +1,15 @@
+<Project>
+
+  <!-- Shared package metadata. The version is read from version.txt so the
+       CLI banner and the NuGet packages stay in sync. -->
+  <PropertyGroup>
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)version.txt').Trim())</Version>
+    <Authors>OandONE</Authors>
+    <Company>OandONE</Company>
+    <RepositoryUrl>https://github.com/OandONE/SharpThon</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageTags>sharpthon;python;csharp;transpiler;dotnet</PackageTags>
+  </PropertyGroup>
+
+</Project>

@@ -11,6 +11,14 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <PackageId>SharpThon.Cli</PackageId>
+    <Description>SharpThon command-line compiler: run .spy files on .NET.</Description>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>sharpton</ToolCommandName>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
   <ItemGroup>
     <None Include="..\version.txt"
           Link="version.txt"
