@@ -42,9 +42,8 @@ Write Python-like code with C# syntax. Transpile to **clean C#** and run anywher
 name = "OandONE"
 age: int = 16
 
-if (age == 16) {
+if age == 16:
     Write("Sweet sixteen!")
-}
 ```
 
 ---
@@ -58,7 +57,7 @@ if (age == 16) {
 * ✅ Constants & Readonly — `const MAX = 3`, `readonly _host: str = "localhost"`
 * ✅ Numeric types — `int`, `long`, `float`, `double`
 * ✅ `str` → `string`, `Any` → `object` — seamless C# mapping
-* ✅ Braces `{}` — no more indentation errors
+* ✅ Braces `{}` or Python-style indentation — use whichever reads better
 * ✅ `Write()` — similar to `print()` or `Console.WriteLine()`
 * ✅ `if/elif/else` — `elif` becomes C# `else if`
 * ✅ `for (i in n)` — becomes `foreach` + `Enumerable.Range`
@@ -88,6 +87,7 @@ if (age == 16) {
 * ✅ Error context display — shows the exact source line with each error
 * ✅ Full Generics — `List<T>`, `Dictionary<K, V>`, nested generics
 * ✅ Python-like C# API names — `Console.write_line()` automatically maps to `Console.WriteLine()`
+* ✅ Python string/list methods — `.upper()`, `.strip()`, `.startswith()`, `.append()`, `.sort()` and friends map to their C# equivalents
 * ✅ LINQ & Lambda Expressions — `Where`, `Select`, `OrderBy`, standalone lambdas
 * ✅ Interfaces — `interface` and `:` implementation
 * ✅ Class hoisting — classes are moved to the end of generated code (Python-like)
@@ -96,6 +96,20 @@ if (age == 16) {
 * ✅ Import aliases — `import "./utils/math" as math`
 * ✅ Quoted/path imports — supports `import "utils/math"`, `import "utils/math.spy"`, and dotted relative paths such as `import ..utils.math`
 * ✅ `from` imports — supports `from "utils/math.spy" import add`, aliases, and the same path forms as `import`
+* ✅ Python-style indentation blocks — `if`/`elif`/`else`, `while`, `for`, `def`, `class`, `try` and friends work without braces (braces remain fully supported)
+* ✅ `for item in collection` — iterates lists, arrays, strings, dictionaries (keys), and `range(...)`
+* ✅ Python operators — `and`, `or`, `not`, `in`, `not in`, `is None`, `is not None`
+* ✅ Default parameter values — `def greet(name: str = "world")`
+* ✅ Class field initializers — `name = "Ali"` and `age: int = 16` inside classes
+* ✅ Public-by-default class fields — match the Python mental model; use `private`/`protected` explicitly when needed
+* ✅ Attribute syntax — `[Serializable]`, `[Obsolete("...")]`, and other C# attributes
+* ✅ Python constructors — `def __init__(self, ...)` and `def ClassName(...)`
+* ✅ `self` / `cls` — inside Python-style classes they map to C# `this`
+* ✅ Parent constructor calls — `Animal(name)` becomes `: base(name)`
+* ✅ Multi-line calls and collections — split arguments, lists, and dictionaries over several lines
+* ✅ Inline collection literals — `len({"a": 1})`, `zip([1, 2], [3, 4])`
+* ✅ `raise` and `pass` — Python-style exception raising and placeholder statements
+* ✅ Multi-argument `Write` — `Write("name:", name, "age:", age)`
 
 ---
 
@@ -135,11 +149,9 @@ Classes can be defined anywhere in the file. SharpThon automatically moves all c
 
 ```spy
 // Class is defined first
-class Dog {
-    def speak() -> str {
+class Dog:
+    def speak() -> str:
         return "Woof"
-    }
-}
 
 // But used here, before the class in source
 my_dog = Dog()
@@ -168,9 +180,8 @@ for i in range(5):
 SharpThon:
 
 ```spy
-for (i in 5) {
+for i in range(5):
     Write(i)
-}
 ```
 
 ---
@@ -209,6 +220,15 @@ dotnet run --project Sharpton.Cli -- hello.spy
 Hello World!
 ```
 
+To generate and inspect the C# without building/running it:
+
+```bash
+dotnet run --project Sharpton.Cli -- hello.spy --transpile-only
+```
+
+This is useful for editor integrations, quick syntax checks, and debugging the
+transpiler itself.
+
 ---
 
 ## 📋 Syntax Reference
@@ -241,6 +261,42 @@ Transpiles to:
 Console.WriteLine("Hello from SharpThon!");
 Console.WriteLineWithColor("Red");
 ```
+
+Common Python string/list methods are also recognized:
+
+```spy
+name = "  Ali  "
+Write(name.strip().upper())      // .Trim().ToUpper()
+
+items = [3, 1, 2]
+items.append(4)                  // .Add(4)
+items.sort()                     // .Sort()
+```
+
+| Python            | C#             |
+| ----------------- | -------------- |
+| `upper()`         | `ToUpper()`    |
+| `lower()`         | `ToLower()`    |
+| `strip()`         | `Trim()`       |
+| `lstrip()`        | `TrimStart()`  |
+| `rstrip()`        | `TrimEnd()`    |
+| `startswith()`    | `StartsWith()` |
+| `endswith()`      | `EndsWith()`   |
+| `find()`          | `IndexOf()`    |
+| `rfind()`         | `LastIndexOf()`|
+| `index()`         | `IndexOf()`    |
+| `split()`         | `Split()`      |
+| `replace()`       | `Replace()`    |
+| `append()`        | `Add()`        |
+| `extend()`        | `AddRange()`   |
+| `insert()`        | `Insert()`     |
+| `remove()`        | `Remove()`     |
+| `sort()`          | `Sort()`       |
+| `reverse()`       | `Reverse()`    |
+| `clear()`         | `Clear()`      |
+
+If you define a method with the same name in your own class, SharpThon leaves
+the call unchanged.
 
 ### Constants & Readonly
 
@@ -290,11 +346,131 @@ else {
 }
 ```
 
+### Python-Style Blocks (Indentation)
+
+Braces are optional. Any block can use Python-style indentation instead, and
+both styles can be mixed in the same project:
+
+```spy
+def classify(score: int) -> str:
+    if score >= 90:
+        return "A"
+    elif score >= 80:
+        return "B"
+    else:
+        return "C"
+
+for i in range(3):
+    Write(i)
+
+while count < 3:
+    Write(count)
+    count += 1
+```
+
+Indentation is significant inside an indentation block (spaces or tabs are
+accepted). Blocks end when the indentation returns to the level of their
+header. A line that starts a block uses a trailing colon instead of `{ ... }`.
+
+The C-style syntax keeps working exactly as before:
+
+```spy
+if (score >= 90) {
+    return "A"
+}
+else if (score >= 80) {
+    return "B"
+}
+```
+
+`else if` is accepted as an alias for `elif`.
+
+### Python-Style Classes
+
+```spy
+class Person:
+    name: str
+    age: int = 16
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def greet(self) -> str:
+        return "Hi " + self.name
+
+p = Person("Ali")
+Write(p.greet())
+```
+
+- `def __init__(...)` and `def ClassName(...)` both declare a constructor.
+- `self` and `cls` are optional; when present in a method signature they are
+  removed and `self.x` / `cls.x` map to `this.x`.
+- Fields declared without an access modifier are public, matching Python.
+  Add `private`, `protected`, or `public` explicitly to override this.
+- A parent constructor can be called as the first statement of a subclass
+  constructor; it is emitted as a C# `: base(...)` initializer:
+
+```spy
+class Dog(Animal):
+    def __init__(self, name: str):
+        Animal(name)
+        self.name = name
+```
+
+### Python-Style Loops
+
+```spy
+for item in [10, 20, 30]:
+    Write(item)
+
+for i in range(5):
+    Write(i)
+
+# Dictionaries iterate their keys, like Python.
+for key in {"a": 1, "b": 2}:
+    Write(key)
+```
+
+`for (i in 5)` keeps its original meaning (0 through 4). Use `range(n)` when
+the count is stored in a variable.
+
+### Python Operators
+
+```spy
+if score > 0 and score < 100:
+    Write("valid")
+
+if not finished:
+    Write("pending")
+
+if "name" in data:
+    Write("key exists")
+
+if item not in items:
+    Write("missing")
+
+if value is None:
+    Write("empty")
+```
+
+`and`, `or`, `not`, `in`, `not in`, `is None`, and `is not None` are
+translated to their C# equivalents. Membership works for lists, arrays,
+strings, and dictionary keys.
+
 ### Loops
 
 ```spy
 for (i in 5) {
     Write("Count: " + i)
+}
+
+items = [10, 20, 30]
+for (item in items) {
+    Write(item)
+}
+
+for (i in range(3)) {
+    Write(i)
 }
 
 counter = 0
@@ -342,6 +518,29 @@ greet("Developer")
 public def Area(radius: double) -> double {
     return 3.14159 * radius * radius
 }
+```
+
+Default parameter values are supported:
+
+```spy
+def greet(name: str = "world") -> str {
+    return "Hello " + name
+}
+
+def add(a: int = 1, b: int = 2) -> int:
+    return a + b
+
+Write(greet())
+Write(add(10))
+```
+
+Multi-line calls are supported too:
+
+```spy
+result = add(
+    10,
+    20
+)
 ```
 
 ### Modules
@@ -587,6 +786,37 @@ class User {
 }
 ```
 
+Fields can be initialized directly, and the type is inferred when omitted:
+
+```spy
+class Config {
+    host = "localhost"
+    port: int = 8080
+    tags = ["dev", "local"]
+
+    public const VERSION = "1.0"
+}
+```
+
+Fields declared without an access modifier are **public**, so
+`config.host` is accessible outside the class. Use `private` or `protected`
+when you want C#-style encapsulation.
+
+C# attributes are passed through:
+
+```spy
+[Serializable]
+class User {
+    [Obsolete("Use NewName instead")]
+    public def OldName() {
+        return "legacy"
+    }
+}
+```
+
+Python-style classes are also supported; see
+[Python-Style Classes](#python-style-classes).
+
 ### Properties
 
 SharpThon supports properties with C#-style accessors. Use `get` and `set` blocks to control access to private fields.
@@ -674,7 +904,15 @@ dog = Dog("Rex")
 dog.Speak()
 ```
 
-The transpiler converts this to C# class inheritance using `:` syntax.
+The transpiler converts this to C# class inheritance using `:` syntax. A
+parent constructor call in the first line of a subclass constructor becomes a
+C# base initializer:
+
+```csharp
+public Dog(string name) : base(name) {
+    ...
+}
+```
 
 ### Object Instantiation
 
@@ -1025,6 +1263,7 @@ SharpThon/
 │   │   ├── VariablesTests.cs
 │   │   ├── CliTestSupport.cs
 │   │   ├── ImportsTests.cs
+│   │   ├── FeatureTests.cs
 │   │   └── SharpThon.Tests.csproj
 │   └── Sharpton.sln
 ├── tests/      # All Tests
@@ -1062,6 +1301,7 @@ SharpThon/
 | Generics                                        | ✅ Complete |
 | Constants & Readonly                            | ✅ Complete |
 | Python-like names for C# APIs                   | ✅ Complete |
+| Python string/list method aliases               | ✅ Complete |
 | LINQ / Lambda expressions                       | ✅ Complete |
 | Interfaces                                      | ✅ Complete |
 | Multi-module import (`import a, b, c`)          | ✅ Complete |
@@ -1071,6 +1311,25 @@ SharpThon/
 | Relative imports (`"../utils/math"`)            | ✅ Complete |
 | Import aliases (`import x as y`)                | ✅ Complete |
 | `from` imports (`from x import y`)              | ✅ Complete |
+| Python-style indentation blocks                 | ✅ Complete |
+| `for` over collections / `range(...)`           | ✅ Complete |
+| Python operators (`and`, `or`, `not`, `in`)     | ✅ Complete |
+| Default parameter values                        | ✅ Complete |
+| `__init__` / `self` / `cls`                     | ✅ Complete |
+| Parent constructor calls (`: base(...)`)        | ✅ Complete |
+| `raise` / `pass`                                | ✅ Complete |
+| Multi-argument `Write`                         | ✅ Complete |
+| Inline collection literals                      | ✅ Complete |
+| Attribute syntax                                | ✅ Complete |
+| Class field initializer                         | ✅ Complete |
+| General member access                           | ❌          |
+| Multi-line expressions/calls                    | ✅ Complete |
+| C# interop syntax coverage                      | 🚧 Partial  |
+| Nullability / null handling                     | 🚧 Partial  |
+| Better compiler error recovery                  | ❌          |
+| Semantic analyzer / symbol table                | ❌          |
+| Class/member-aware parsing                      | ❌          |
+| Attribute/member metadata preservation          | 🚧 Partial  |
 | Conditional imports                             | ❌          |
 | Lazy imports (inside functions)                 | ❌          |
 | Quoted imports with extension                   | ✅ Complete |
@@ -1094,4 +1353,4 @@ MIT © OandONE
 
 Inspired by Python (simplicity) and C# (power).
 
-Built by a developer who wanted Python with braces — and got 16x the speed.
+Built by a developer who wanted Python's readability with C#'s performance.

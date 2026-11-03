@@ -17,6 +17,7 @@ vscode-extension/out/
 # Temporary
 *.tmp
 /tmp/
+_scratch/
 
 # OS
 .DS_Store
