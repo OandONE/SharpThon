@@ -2,11 +2,13 @@ using Sharpton.Core;
 
 if (args.Length < 1)
 {
-    Console.WriteLine("Usage: sharpton <file.spy>");
+    Console.WriteLine("Usage: sharpton <file.spy> [--transpile-only]");
     return 1;
 }
 
 var filepath = args[0];
+var transpileOnly = args.Any(argument =>
+    argument is "--transpile-only" or "--emit" or "--no-run");
 
 if (!File.Exists(filepath))
 {
@@ -14,7 +16,12 @@ if (!File.Exists(filepath))
     return 1;
 }
 
-var version = File.ReadAllText("version.txt").Trim();
+// `dotnet run --project ...` sets the working directory to the project or
+// repository root, so version.txt must be resolved relative to the binary.
+var versionPath = Path.Combine(AppContext.BaseDirectory, "version.txt");
+var version = File.Exists(versionPath)
+    ? File.ReadAllText(versionPath).Trim()
+    : "unknown";
 Console.WriteLine($"SharpThon {version}");
 
 var transpiler = new Transpiler();
@@ -76,6 +83,13 @@ File.WriteAllText(csFile, csCode);
 Console.WriteLine($"✅ Generated: {csFile}");
 Console.WriteLine("=== C# Code ===");
 Console.WriteLine(csCode);
+
+if (transpileOnly)
+{
+    Console.WriteLine("=== Transpile Only (program not executed) ===");
+    return 0;
+}
+
 Console.WriteLine("=== OutPut ===");
 
 // Create a temporary .NET project
@@ -275,37 +289,57 @@ static void PrintRuntimeError(
 
     int? sharpThonLine = null;
 
-    var sourceStackMatch =
-        System.Text.RegularExpressions.Regex.Match(
+    // Runtime frames generated from the SharpThon source use #line
+    // directives and therefore report the .spy file directly. Helper
+    // functions (runtime/builtins) are mapped to line 1, so prefer the first
+    // frame that points at a real user line.
+    var sourceStackMatches =
+        System.Text.RegularExpressions.Regex.Matches(
             standardError,
             @"(?<file>[^\r\n:]+\.spy):line\s+(?<line>\d+)"
         );
 
-    if (sourceStackMatch.Success &&
-        int.TryParse(
-            sourceStackMatch.Groups["line"].Value,
-            out var sourceLine
-        ))
+    var sourceLineCandidates = new List<int>();
+
+    foreach (System.Text.RegularExpressions.Match match in sourceStackMatches)
     {
-        sharpThonLine = sourceLine;
+        if (int.TryParse(match.Groups["line"].Value, out var candidate))
+            sourceLineCandidates.Add(candidate);
+    }
+
+    if (sourceLineCandidates.Count > 0)
+    {
+        sharpThonLine = sourceLineCandidates.FirstOrDefault(line => line != 1);
+
+        if (sharpThonLine == 0)
+            sharpThonLine = sourceLineCandidates[0];
     }
     else
     {
-        var generatedLineMatch =
-            System.Text.RegularExpressions.Regex.Match(
+        var generatedLineMatches =
+            System.Text.RegularExpressions.Regex.Matches(
                 standardError,
                 @"Program\.cs:line\s+(?<line>\d+)"
             );
 
-        if (generatedLineMatch.Success &&
-            int.TryParse(
-                generatedLineMatch.Groups["line"].Value,
-                out var generatedLine
-            ) &&
-            generatedLine >= 1 &&
-            generatedLine <= sourceLineNumbers.Count)
+        var generatedCandidates = new List<int>();
+
+        foreach (System.Text.RegularExpressions.Match match in generatedLineMatches)
         {
-            sharpThonLine = sourceLineNumbers[generatedLine - 1];
+            if (int.TryParse(match.Groups["line"].Value, out var generatedLine) &&
+                generatedLine >= 1 &&
+                generatedLine <= sourceLineNumbers.Count)
+            {
+                generatedCandidates.Add(sourceLineNumbers[generatedLine - 1]);
+            }
+        }
+
+        if (generatedCandidates.Count > 0)
+        {
+            sharpThonLine = generatedCandidates.FirstOrDefault(line => line != 1);
+
+            if (sharpThonLine == 0)
+                sharpThonLine = generatedCandidates[0];
         }
     }
 
