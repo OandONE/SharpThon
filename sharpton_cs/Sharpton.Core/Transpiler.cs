@@ -2374,7 +2374,8 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                         innerResult = WrapAsyncFunction(
                             blockCode,
                             innerResult,
-                            currentInterface
+                            currentInterface,
+                            IsAsyncGeneratorFunction(sourceLines, lineNumber)
                         );
 
                         // Variable declaration / assignment handling
@@ -2635,7 +2636,8 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                 result = WrapAsyncFunction(
                     code,
                     result,
-                    currentInterface
+                    currentInterface,
+                    IsAsyncGeneratorFunction(sourceLines, lineNumber)
                 );
 
                 // Variable declarations / assignments
@@ -3139,7 +3141,8 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     private static string WrapAsyncFunction(
         string sourceCode,
         string transpiledCode,
-        string? currentInterface)
+        string? currentInterface,
+        bool isAsyncGenerator)
     {
         if (currentInterface is not null ||
             !IsAsyncFunctionDeclaration(sourceCode))
@@ -3158,13 +3161,15 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         var type = match.Groups["type"].Value;
 
-        var asyncType = type switch
-        {
-            "void" => "Task",
-            "Task" => "Task",
-            _ when type.StartsWith("Task<", StringComparison.Ordinal) => type,
-            _ => $"Task<{type}>"
-        };
+        var asyncType = isAsyncGenerator
+            ? $"IAsyncEnumerable<{(type == "void" ? "dynamic" : type)}>"
+            : type switch
+            {
+                "void" => "Task",
+                "Task" => "Task",
+                _ when type.StartsWith("Task<", StringComparison.Ordinal) => type,
+                _ => $"Task<{type}>"
+            };
 
         var suffixStart =
             match.Groups["type"].Index +
@@ -3176,6 +3181,41 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             $"{match.Groups["indent"].Value}" +
             $"{match.Groups["modifiers"].Value}" +
             $"async {asyncType} {rest}";
+    }
+
+    private static bool IsAsyncGeneratorFunction(
+        string[] sourceLines,
+        int declarationLine)
+    {
+        if (declarationLine < 0 ||
+            declarationLine >= sourceLines.Length ||
+            !IsAsyncFunctionDeclaration(sourceLines[declarationLine]))
+            return false;
+
+        var bodyDepth = 0;
+        var bodyStarted = false;
+
+        for (var lineNumber = declarationLine;
+             lineNumber < sourceLines.Length;
+             lineNumber++)
+        {
+            var line = RemoveLineComment(sourceLines[lineNumber]);
+
+            if (bodyStarted &&
+                bodyDepth == 1 &&
+                Regex.IsMatch(line, @"^\s*yield\s+.+$"))
+                return true;
+
+            bodyDepth += CountBraces(line, '{');
+            bodyDepth -= CountBraces(line, '}');
+
+            if (bodyDepth > 0)
+                bodyStarted = true;
+            else if (bodyStarted)
+                break;
+        }
+
+        return false;
     }
 
     private static string NormalizeConstructor(
@@ -3920,6 +3960,11 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         // Python-style boolean/null operators.
         spCode = NormalizePythonOperators(spCode);
+
+        // `async lambda ...:` may appear as a standalone value or as a
+        // contextually typed argument. Convert it before line parsing so both
+        // forms reach C# as native async lambdas.
+        spCode = NormalizeAsyncLambdaExpressions(spCode);
 
         // Convert inline list literals such as bool([1, 2, 3]) and
         // zip([1, 2], [3, 4]) into explicit List<object?> instances.
@@ -5922,6 +5967,134 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         return result.ToString();
     }
 
+    private static string NormalizeAsyncLambdaExpressions(string source)
+    {
+        var regex = new Regex(
+            @"(?<![A-Za-z0-9_])async\s+lambda\s+" +
+            @"(?<parameters>[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*:"
+        );
+        var matches = regex.Matches(source);
+        if (matches.Count == 0)
+            return source;
+
+        var builder = new StringBuilder(source.Length);
+        var copiedThrough = 0;
+
+        foreach (Match match in matches)
+        {
+            if (match.Index < copiedThrough ||
+                IsInsideStringOrComment(source, match.Index))
+                continue;
+
+            var bodyStart = match.Index + match.Length;
+            while (bodyStart < source.Length &&
+                   char.IsWhiteSpace(source[bodyStart]) &&
+                   source[bodyStart] != '\n')
+            {
+                bodyStart++;
+            }
+
+            var bodyEnd = FindAsyncLambdaBodyEnd(source, bodyStart);
+            if (bodyEnd <= bodyStart)
+                continue;
+
+            builder.Append(source, copiedThrough, match.Index - copiedThrough);
+            builder.Append("async (");
+            builder.Append(match.Groups["parameters"].Value);
+            builder.Append(") => ");
+            builder.Append(NormalizeAsyncLambdaExpressions(
+                source.Substring(bodyStart, bodyEnd - bodyStart)
+            ));
+            copiedThrough = bodyEnd;
+        }
+
+        if (copiedThrough == 0)
+            return source;
+
+        builder.Append(source, copiedThrough, source.Length - copiedThrough);
+        return builder.ToString();
+    }
+
+    private static int FindAsyncLambdaBodyEnd(string source, int bodyStart)
+    {
+        var parenthesisDepth = 0;
+        var bracketDepth = 0;
+        var braceDepth = 0;
+        var inString = false;
+        var escaped = false;
+        var quote = '\0';
+
+        for (var index = bodyStart; index < source.Length; index++)
+        {
+            var value = source[index];
+
+            if (inString)
+            {
+                if (escaped)
+                    escaped = false;
+                else if (value == '\\')
+                    escaped = true;
+                else if (value == quote)
+                    inString = false;
+                continue;
+            }
+
+            if (value is '"' or '\'')
+            {
+                inString = true;
+                quote = value;
+                continue;
+            }
+
+            if (value == '#' ||
+                (value == '/' &&
+                 index + 1 < source.Length &&
+                 source[index + 1] is '/' or '*'))
+            {
+                if (parenthesisDepth == 0 &&
+                    bracketDepth == 0 &&
+                    braceDepth == 0)
+                    return index;
+            }
+
+            if (parenthesisDepth == 0 &&
+                bracketDepth == 0 &&
+                braceDepth == 0 &&
+                value is ',' or ';' or '\n')
+                return index;
+
+            switch (value)
+            {
+                case '(': parenthesisDepth++; break;
+                case ')':
+                    if (parenthesisDepth == 0 &&
+                        bracketDepth == 0 &&
+                        braceDepth == 0)
+                        return index;
+                    parenthesisDepth--;
+                    break;
+                case '[': bracketDepth++; break;
+                case ']':
+                    if (bracketDepth == 0 &&
+                        parenthesisDepth == 0 &&
+                        braceDepth == 0)
+                        return index;
+                    bracketDepth--;
+                    break;
+                case '{': braceDepth++; break;
+                case '}':
+                    if (braceDepth == 0 &&
+                        parenthesisDepth == 0 &&
+                        bracketDepth == 0)
+                        return index;
+                    braceDepth--;
+                    break;
+            }
+        }
+
+        return source.Length;
+    }
+
     private static string NormalizeInlineListLiterals(string source)
     {
         var lines = source.Split('\n');
@@ -6311,6 +6484,9 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         {
             return "";
         }
+
+        if (IsAsyncGeneratorFunction(sourceLines, declarationLine))
+            return "dynamic";
 
         /*
          * Find the function body.

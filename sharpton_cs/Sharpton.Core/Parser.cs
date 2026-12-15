@@ -19,12 +19,46 @@ public static class SharpThonParser
         return $"({string.Join(", ", paramList)}) => {body}";
     }
 
+    private static string BuildAsyncLambda(
+        IEnumerable<string> parameters,
+        string body) =>
+        $"async ({string.Join(", ", parameters)}) => {body}";
+
+    private static bool IsAsyncLambdaExpression(string value) =>
+        Regex.IsMatch(
+            value.Trim(),
+            @"^(?:async\s+lambda\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*:|" +
+            @"async\s*\([^)]*\)\s*=>)"
+        );
+
+    private static int CountAsyncLambdaParameters(string value)
+    {
+        var trimmed = value.Trim();
+        var sourceMatch = Regex.Match(
+            trimmed,
+            @"^async\s+lambda\s+(?<parameters>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:"
+        );
+
+        if (sourceMatch.Success)
+            return sourceMatch.Groups["parameters"].Value.Split(',').Length;
+
+        var generatedMatch = Regex.Match(
+            trimmed,
+            @"^async\s*\((?<parameters>[^)]*)\)\s*=>"
+        );
+
+        return generatedMatch.Success &&
+               generatedMatch.Groups["parameters"].Value.Trim().Length > 0
+            ? generatedMatch.Groups["parameters"].Value.Split(',').Length
+            : 0;
+    }
+
     private static bool IsLambdaExpression(string value)
     {
         var trimmed = value.Trim();
         return Regex.IsMatch(
             trimmed,
-            @"^(?:[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*|\([^)]*\))\s*=>"
+            @"^(?:async\s+lambda\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*:|async\s*\([^)]*\)\s*=>|(?:[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*|\([^)]*\))\s*=>)"
         );
     }
 
@@ -54,6 +88,14 @@ public static class SharpThonParser
         if (paramCount <= 0) return "Func<dynamic>";
         var types = string.Join(", ", Enumerable.Repeat("dynamic", paramCount));
         return $"Func<{types}, dynamic>";
+    }
+
+    private static string BuildAsyncFuncType(int paramCount)
+    {
+        var types = Enumerable
+            .Repeat("dynamic", paramCount)
+            .Append("Task<dynamic>");
+        return $"Func<{string.Join(", ", types)}>";
     }
 
     private static string BuildFunctionModifierPrefix(
@@ -247,8 +289,10 @@ public static class SharpThonParser
 
         if (IsLambdaExpression(value))
         {
-            int paramCount = CountLambdaParameters(value);
-            return BuildFuncType(paramCount);
+            if (IsAsyncLambdaExpression(value))
+                return BuildAsyncFuncType(CountAsyncLambdaParameters(value));
+
+            return BuildFuncType(CountLambdaParameters(value));
         }
 
         // `var x = null` is not valid C# because the type cannot be inferred.
@@ -958,6 +1002,7 @@ public static class SharpThonParser
                 .Or(ListLiteral)
                 .Or(TupleLiteral)
                 .Or(SetLiteral)
+                .Or(AsyncLambdaExpression)
                 .Or(ConstructorCall)
                 .Or(LambdaExpression)
                 .Or(Parse.CharExcept(";\n\r").AtLeastOnce().Text())
@@ -1093,6 +1138,24 @@ public static class SharpThonParser
         from arrow in Parse.String("=>").Token()
         from body in Parse.CharExcept(";\n\r").AtLeastOnce().Text()
         select BuildLambda(parameters, body.Trim());
+
+    public static readonly Parser<string> AsyncLambdaExpression =
+        (
+            from asyncKw in Parse.String("async").Token()
+            from lambdaKw in Parse.String("lambda").Token()
+            from parameters in Identifier.DelimitedBy(Parse.Char(',').Token())
+            from colon in Parse.Char(':').Token()
+            from body in Parse.CharExcept(";\n\r").AtLeastOnce().Text()
+            select BuildAsyncLambda(parameters, body.Trim())
+        ).Or(
+            from asyncKw in Parse.String("async").Token()
+            from open in Parse.Char('(').Token()
+            from parameters in Identifier.DelimitedBy(Parse.Char(',').Token())
+            from close in Parse.Char(')').Token()
+            from arrow in Parse.String("=>").Token()
+            from body in Parse.CharExcept(";\n\r").AtLeastOnce().Text()
+            select BuildAsyncLambda(parameters, body.Trim())
+        );
 
     // Range/collection-based For Loop:
     //
@@ -1252,6 +1315,11 @@ public static class SharpThonParser
         from value in Parse.CharExcept("\n\r").Many().Text()
         select $"return {value.Trim()};";
 
+    public static readonly Parser<string> YieldStatement =
+        from yieldKw in Parse.String("yield").Token()
+        from value in Parse.CharExcept("\n\r").AtLeastOnce().Text()
+        select $"yield return {value.Trim().TrimEnd(';')};";
+
     // Pass (Python placeholder statement)
     public static readonly Parser<string> PassStatement =
         from passKw in Parse.String("pass").Token()
@@ -1395,6 +1463,7 @@ public static class SharpThonParser
             .Or(AwaitGoStatement)
             .Or(AwaitStatement)
             .Or(GoStatement)
+            .Or(YieldStatement)
             .Or(ReturnStatement)
             .Or(RaiseStatement)
             .Or(PassStatement)
