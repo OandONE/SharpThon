@@ -1139,6 +1139,8 @@ When an error occurs, SharpThon displays:
 
 File: ../test_error.spy
 Line: 6
+  6 | value = unknownVariable
+    |         ^
 
 The name 'unknownVariable' does not exist in the current context
 C# Error: CS0103
@@ -1166,8 +1168,9 @@ Output:
 
 File: ../divide.spy
 Line: 4
+  4 | z = x / y
 
-System.DivideByZeroException: Attempted to divide by zero.
+DivideByZeroException: Attempted to divide by zero.
 
 ===============================
 ```
