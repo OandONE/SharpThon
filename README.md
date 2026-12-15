@@ -1037,8 +1037,23 @@ await run()
 - `await go` remains a blocking helper for synchronous callers. Inside
   `async def`, prefer `await async_function()`.
 
-Async generators, async lambdas, `async for`, and `async with` are not
-implemented yet.
+Use `async for` to iterate a .NET `IAsyncEnumerable<T>`:
+
+```spy
+async for value in get_values():
+    Write(value)
+```
+
+Use `async with await` to await an asynchronous resource factory and dispose
+the resulting `IAsyncDisposable` at the end of the block:
+
+```spy
+async with await open_resource() as resource:
+    await resource.process()
+```
+
+Both forms are also supported at top level. Async generators and async lambdas
+are not implemented yet.
 
 ### Async Tasks
 
@@ -1415,7 +1430,8 @@ SharpThon/
 | Official documentation (website, PDF)           | ❌          |
 | Python UX libraries via `require` (`os`, `json`, `re`, `sys`, `random`, `math`, `time`) | ✅ Complete |
 | Full `async` / `await` support                  | ✅ Complete |
-| Async generators / `async for` / `async with`   | ❌          |
+| Async generators / async lambdas                | ❌          |
+| `async for` / `async with`                      | ✅ Complete |
 | Self-hosting                                    | ❌          |
 | NuGet package                                   | ✅ Complete |
 

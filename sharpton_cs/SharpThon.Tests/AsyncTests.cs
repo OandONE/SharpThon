@@ -79,6 +79,86 @@ public sealed class AsyncTests
     }
 
     [Fact]
+    public void AsyncFor_TranslatesToAwaitForeach()
+    {
+        var code = Transpile(
+            "async def run(stream):\n" +
+            "    async for item in stream:\n" +
+            "        Write(item)\n");
+
+        Assert.Contains("await foreach (var item in stream) {", code);
+    }
+
+    [Fact]
+    public void AsyncFor_IteratesAsyncStreams()
+    {
+        var output = Run(
+            "class TestStreams {\n" +
+            "    public static async IAsyncEnumerable<int> values() {\n" +
+            "        await Task.Yield()\n" +
+            "        yield return 42\n" +
+            "    }\n" +
+            "}\n" +
+            "async for value in TestStreams.values():\n" +
+            "    Write(value)\n");
+
+        Assert.Contains("42", output);
+    }
+
+    [Fact]
+    public void AsyncWith_TranslatesToAwaitUsing()
+    {
+        var code = Transpile(
+            "async def run():\n" +
+            "    async with await open_resource() as resource:\n" +
+            "        Write(resource)\n");
+
+        Assert.Contains("await using (var resource = await open_resource()) {", code);
+    }
+
+    [Fact]
+    public void AsyncWith_DisposesResourceAtBlockExit()
+    {
+        var output = Run(
+            "class TestResource : IAsyncDisposable {\n" +
+            "    public ValueTask DisposeAsync() {\n" +
+            "        Write(\"disposed\")\n" +
+            "        return ValueTask.CompletedTask\n" +
+            "    }\n" +
+            "}\n" +
+            "class TestResources {\n" +
+            "    public static Task<TestResource> open_resource() {\n" +
+            "        return Task.FromResult(new TestResource())\n" +
+            "    }\n" +
+            "}\n" +
+            "async def run():\n" +
+            "    async with await TestResources.open_resource() as resource:\n" +
+            "        Write(\"inside\")\n" +
+            "await run()\n");
+
+        var insideIndex = output.IndexOf("inside", StringComparison.Ordinal);
+        var disposedIndex = output.IndexOf("disposed", StringComparison.Ordinal);
+        Assert.True(insideIndex >= 0);
+        Assert.True(disposedIndex > insideIndex);
+    }
+
+    private static string Run(string source)
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+
+        try
+        {
+            var file = Path.Combine(directory, "AsyncFeature.spy");
+            File.WriteAllText(file, source);
+            return CliTestSupport.RunCli(file);
+        }
+        finally
+        {
+            CliTestSupport.DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
     public void AsyncScript_Runs()
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();
