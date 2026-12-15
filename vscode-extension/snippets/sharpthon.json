@@ -1,0 +1,42 @@
+{
+  "Function": {
+    "prefix": "def",
+    "body": ["def ${1:function_name}(${2:parameters}) -> ${3:None} {", "    ${0:pass}", "}"],
+    "description": "Declare a SharpThon function"
+  },
+  "Python-style function": {
+    "prefix": "deff",
+    "body": ["def ${1:function_name}(${2:parameters}) -> ${3:None}:", "    ${0:pass}"],
+    "description": "Declare a Python-style SharpThon function"
+  },
+  "Class": {
+    "prefix": "class",
+    "body": ["class ${1:ClassName} {", "    def __init__(self, ${2:parameters}) {", "        ${0:pass}", "    }", "}"],
+    "description": "Declare a SharpThon class"
+  },
+  "If statement": {
+    "prefix": "if",
+    "body": ["if ${1:condition} {", "    ${0:pass}", "}"],
+    "description": "If statement"
+  },
+  "For loop": {
+    "prefix": "for",
+    "body": ["for ${1:item} in ${2:items} {", "    ${0:pass}", "}"],
+    "description": "For loop"
+  },
+  "Try/catch": {
+    "prefix": "try",
+    "body": ["try {", "    ${1:pass}", "} catch (${2:Exception} ${3:error}) {", "    ${0:pass}", "}"],
+    "description": "Try/catch block"
+  },
+  "Main function": {
+    "prefix": "main",
+    "body": ["def main() {", "    ${0:pass}", "}", "", "main()"],
+    "description": "Create a main function"
+  },
+  "Write": {
+    "prefix": "write",
+    "body": ["Write(${1:value})"],
+    "description": "Write a value to the console"
+  }
+}

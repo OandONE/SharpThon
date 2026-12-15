@@ -1,9 +1,21 @@
-# SharpThon VS Code extension
+# SharpThon for Visual Studio Code
 
-This extension registers `*.spy` files as SharpThon documents and starts the
-`SharpThon.LSP` server over standard input/output. Hover information,
-completion suggestions for SharpThon keywords and built-ins, and published
-diagnostics are provided by the language server.
+Language support for SharpThon .spy files, with editor grammar, snippets, and
+the SharpThon Language Server.
+
+## Current features
+
+- Syntax highlighting for SharpThon keywords, declarations, built-ins, types,
+  strings, comments, operators, and numeric literals.
+- Bracket matching, auto-closing pairs, indentation rules, and region folding.
+- Function, class, control-flow, exception, and output snippets.
+- Language Server integration for completion, hover information, and diagnostics.
+- Commands to restart the Language Server and inspect its output.
+
+The language server is under active development. Semantic completion,
+go-to-definition, references, rename, formatting, and code actions require
+reliable symbol and type information and are not claimed as implemented here.
+The extension does not currently provide a debugger.
 
 ## Development
 
@@ -16,14 +28,20 @@ npm run compile
 
 Open the repository root in VS Code, then launch **Run SharpThon Extension**
 from the Run and Debug view. The Extension Development Host opens with the
-repository as its workspace. Open a `.spy` file to activate the extension.
+repository as its workspace. Open a .spy file to activate the extension.
 
-By default the extension runs the adjacent server project with:
+The extension starts the adjacent server project by default:
 
 ```sh
 dotnet run --project ../sharpton_cs/SharpThon.LSP/SharpThon.LSP.csproj --no-launch-profile
 ```
 
-For a prebuilt server, set `sharpthon.server.path` to either the absolute path
-of `SharpThon.LSP.dll` (executed by `dotnet`) or a server executable. Relative
-paths are resolved from the first workspace folder.
+The Language Server currently targets .NET 8. Install the matching .NET runtime
+or SDK to run it. To use a prebuilt server, set sharpthon.server.path to an
+absolute path to SharpThon.LSP.dll (executed by dotnet) or a server executable.
+Relative paths are resolved from the first workspace folder.
+
+## Versioning
+
+The VS Code extension has its own version and release cycle, independent of
+the SharpThon language/runtime version.

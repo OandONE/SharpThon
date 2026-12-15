@@ -1,0 +1,82 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "SharpThon",
+  "scopeName": "source.sharpthon",
+  "patterns": [
+    { "include": "#comments" }, { "include": "#strings" },
+    { "include": "#function-declarations" }, { "include": "#type-declarations" },
+    { "include": "#keywords" }, { "include": "#constants" },
+    { "include": "#types" }, { "include": "#builtin-functions" },
+    { "include": "#function-calls" }, { "include": "#numbers" },
+    { "include": "#operators" }, { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.number-sign.sharpthon", "match": "#.*$" },
+        { "name": "comment.line.double-slash.sharpthon", "match": "//.*$" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        { "name": "string.quoted.triple.double.sharpthon", "begin": "\"\"\"", "end": "\"\"\"" },
+        { "name": "string.quoted.triple.single.sharpthon", "begin": "'''", "end": "'''" },
+        { "name": "string.quoted.double.sharpthon", "begin": "\"", "end": "\"" },
+        { "name": "string.quoted.single.sharpthon", "begin": "'", "end": "'" }
+      ]
+    },
+    "function-declarations": {
+      "name": "meta.function.definition.sharpthon",
+      "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.sharpthon" },
+        "2": { "name": "entity.name.function.sharpthon" }
+      }
+    },
+    "type-declarations": {
+      "name": "meta.type.declaration.sharpthon",
+      "match": "\\b(class|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.sharpthon" },
+        "2": { "name": "entity.name.type.sharpthon" }
+      }
+    },
+    "keywords": {
+      "name": "keyword.control.sharpthon",
+      "match": "\\b(async|await|break|case|catch|continue|elif|else|except|finally|for|from|go|if|in|is|not|or|and|pass|raise|return|try|while|yield|import|require|as|with|new|this|super)\\b"
+    },
+    "constants": {
+      "name": "constant.language.sharpthon",
+      "match": "\\b(true|false|null|None|True|False)\\b"
+    },
+    "types": {
+      "name": "storage.type.primitive.sharpthon",
+      "match": "\\b(Any|any|bool|byte|char|decimal|double|dynamic|float|int|long|object|short|string|str|uint|ulong|void)\\b"
+    },
+    "builtin-functions": {
+      "name": "support.function.builtin.sharpthon",
+      "match": "\\b(Write|Print|Read|len|range|str|int|float|bool|type|list|dict|tuple|set|enumerate|zip|sorted|reversed|min|max|sum|abs|open|isinstance|super)\\b(?=\\s*\\()"
+    },
+    "function-calls": {
+      "name": "entity.name.function.sharpthon",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.float.sharpthon", "match": "\\b\\d+\\.\\d+([eE][+-]?\\d+)?[fFdD]?\\b" },
+        { "name": "constant.numeric.integer.sharpthon", "match": "\\b0[xX][0-9A-Fa-f]+\\b|\\b\\d+\\b" }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.sharpthon",
+      "match": "->|=>|\\+\\+|--|\\+=|-=|\\*=|/=|==|!=|<=|>=|&&|\\|\\||\\+|-|\\*|/|%|=|<|>|!|\\?"
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.section.block.begin.sharpthon", "match": "\\{" },
+        { "name": "punctuation.section.block.end.sharpthon", "match": "\\}" },
+        { "name": "punctuation.separator.sharpthon", "match": "[,.;:]" }
+      ]
+    }
+  }
+}
