@@ -1127,6 +1127,7 @@ When an error occurs, SharpThon displays:
 
 - 📁 **Your `.spy` source file** (not the generated `.cs` file)
 - 📍 **Line number** where the error happened
+- 📌 **Source location** is also published to the editor's Problems panel
 - 💬 **A clear error description**
 - 🏷️ **The C# error type** (for advanced users)
 - 📝 **The actual source code line** where the error occurred

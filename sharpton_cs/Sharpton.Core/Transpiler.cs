@@ -1971,6 +1971,16 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         );
     }
 
+    public void ValidateImports(string spCode, string sourceFile)
+    {
+        InitializeImportTracking(sourceFile);
+        ProcessImports(
+            spCode,
+            allowUsingStatements: true,
+            sourceFile: sourceFile
+        );
+    }
+
     // CORE TRANSPILATION + SYMBOL TABLE
 
     private (string Code, List<int> SourceLineNumbers) TranspileCore(string spCode)

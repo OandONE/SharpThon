@@ -68,7 +68,10 @@ public sealed class SharpThonLanguageServer
         if (!TryGetText(textDocument.Uri, out var text))
             return Task.FromResult(Array.Empty<Diagnostic>());
 
-        return Task.FromResult(Analyze(text));
+        var sourceFile = textDocument.Uri.IsFile
+            ? textDocument.Uri.LocalPath
+            : null;
+        return Task.FromResult(Analyze(text, sourceFile));
     }
 
     [JsonRpcMethod(Methods.TextDocumentDidOpenName)]
@@ -143,7 +146,7 @@ public sealed class SharpThonLanguageServer
         return false;
     }
 
-    private static Diagnostic[] Analyze(string text)
+    private static Diagnostic[] Analyze(string text, string? sourceFile)
     {
         var diagnostics = new List<Diagnostic>();
         var lines = text.Replace("\r\n", "\n").Split('\n');
@@ -153,7 +156,34 @@ public sealed class SharpThonLanguageServer
         // inference and symbol handling without writing generated files.
         try
         {
+            if (sourceFile is not null)
+                transpiler.ValidateImports(text, sourceFile);
+
             transpiler.TranspileWithMapping(text);
+        }
+        catch (SharpThonImportException exception)
+        {
+            diagnostics.Add(CreateDiagnostic(
+                exception.LineNumber - 1,
+                0,
+                exception.Message));
+            return diagnostics.ToArray();
+        }
+        catch (SharpThonCircularImportException exception)
+        {
+            diagnostics.Add(CreateDiagnostic(
+                exception.LineNumber - 1,
+                0,
+                exception.Message));
+            return diagnostics.ToArray();
+        }
+        catch (SharpThonLibraryException exception)
+        {
+            diagnostics.Add(CreateDiagnostic(
+                exception.LineNumber - 1,
+                0,
+                exception.Message));
+            return diagnostics.ToArray();
         }
         catch (Exception exception)
         {
@@ -163,24 +193,54 @@ public sealed class SharpThonLanguageServer
 
         for (var i = 0; i < lines.Length; i++)
         {
-            var code = StripComment(lines[i]).Trim();
+            var uncommented = StripComment(lines[i]);
+            var code = uncommented.Trim();
             if (code.Length == 0 || code == "{" || code.StartsWith("import "))
+                continue;
+
+            // Python-style suites are normalized by the transpiler before
+            // parsing, so their original colon-terminated headers are valid.
+            if (IsPythonicBlockHeader(code))
                 continue;
 
             try
             {
                 SharpThonParser.Line.End().Parse(code);
             }
-            catch (ParseException exception)
+            catch (ParseException)
             {
+                var leadingWhitespace = uncommented.Length -
+                    uncommented.TrimStart().Length;
                 diagnostics.Add(CreateDiagnostic(
                     i,
-                    Math.Max(0, lines[i].IndexOf(code, StringComparison.Ordinal)),
-                    $"Syntax error: {exception.Message}"));
+                    leadingWhitespace,
+                    "SyntaxError: invalid syntax"));
             }
         }
 
         return diagnostics.ToArray();
+    }
+
+    private static bool IsPythonicBlockHeader(string code)
+    {
+        if (!code.EndsWith(':'))
+            return false;
+
+        return Regex.IsMatch(code, @"^(?:if|elif|while)\s+.+:$") ||
+               Regex.IsMatch(code, @"^(?:else|try|finally):$") ||
+               Regex.IsMatch(code, @"^(?:async\s+)?for\s+\w+\s+in\s+.+:$") ||
+               Regex.IsMatch(
+                   code,
+                   @"^(?:(?:public|private|protected|static|async)\s+)*" +
+                   @"def\s+[A-Za-z_]\w*\s*\([^)]*\)(?:\s*->\s*.+)?:$"
+               ) ||
+               Regex.IsMatch(
+                   code,
+                   @"^(?:(?:public|private|protected|static)\s+)*" +
+                   @"(?:class|interface)\s+[A-Za-z_]\w*(?:\s*\([^)]*\))?:$"
+               ) ||
+               Regex.IsMatch(code, @"^(?:except|catch)(?:\s+.+)?:$") ||
+               Regex.IsMatch(code, @"^async\s+with\s+await\s+.+\s+as\s+\w+:$");
     }
 
     private static Diagnostic CreateDiagnostic(int line, int character, string message) =>
@@ -256,7 +316,36 @@ public sealed class SharpThonLanguageServer
 
     private static string StripComment(string line)
     {
-        var index = line.IndexOf("//", StringComparison.Ordinal);
-        return index < 0 ? line : line[..index];
+        var inString = false;
+        var escaped = false;
+        var quote = '\0';
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            var value = line[i];
+            if (inString)
+            {
+                if (escaped)
+                    escaped = false;
+                else if (value == '\\')
+                    escaped = true;
+                else if (value == quote)
+                    inString = false;
+                continue;
+            }
+
+            if (value is '"' or '\'')
+            {
+                inString = true;
+                quote = value;
+                continue;
+            }
+
+            if (value == '#' ||
+                (value == '/' && i + 1 < line.Length && line[i + 1] == '/'))
+                return line[..i];
+        }
+
+        return line;
     }
 }
