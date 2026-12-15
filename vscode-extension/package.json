@@ -2,29 +2,55 @@
   "name": "sharpthon-vscode",
   "displayName": "SharpThon",
   "description": "Language support and editor tooling for SharpThon (.spy) files.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "sharpthon",
   "license": "MIT",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:sharpthon"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:sharpthon"
+  ],
   "main": "./out/extension.js",
   "contributes": {
-    "languages": [{
-      "id": "sharpthon",
-      "aliases": ["SharpThon", "sharpthon"],
-      "extensions": [".spy"],
-      "configuration": "./language-configuration.json"
-    }],
-    "grammars": [{
-      "language": "sharpthon",
-      "scopeName": "source.sharpthon",
-      "path": "./syntaxes/sharpthon.tmLanguage.json"
-    }],
-    "snippets": [{ "language": "sharpthon", "path": "./snippets/sharpthon.json" }],
+    "languages": [
+      {
+        "id": "sharpthon",
+        "aliases": [
+          "SharpThon",
+          "sharpthon"
+        ],
+        "extensions": [
+          ".spy"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "sharpthon",
+        "scopeName": "source.sharpthon",
+        "path": "./syntaxes/sharpthon.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "sharpthon",
+        "path": "./snippets/sharpthon.json"
+      }
+    ],
     "commands": [
-      { "command": "sharpthon.restartLanguageServer", "title": "SharpThon: Restart Language Server" },
-      { "command": "sharpthon.showLanguageServerOutput", "title": "SharpThon: Show Language Server Output" }
+      {
+        "command": "sharpthon.restartLanguageServer",
+        "title": "SharpThon: Restart Language Server"
+      },
+      {
+        "command": "sharpthon.showLanguageServerOutput",
+        "title": "SharpThon: Show Language Server Output"
+      }
     ],
     "configuration": {
       "title": "SharpThon",
@@ -49,5 +75,7 @@
     "@vscode/vsce": "^2.22.0",
     "typescript": "^5.3.0"
   },
-  "dependencies": { "vscode-languageclient": "^9.0.1" }
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
 }

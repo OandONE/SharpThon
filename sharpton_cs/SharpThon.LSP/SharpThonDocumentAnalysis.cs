@@ -691,6 +691,192 @@ internal sealed class SharpThonDocumentAnalysis
         return new string(chars);
     }
 
+
+    public static readonly string[] SemanticTokenTypes =
+    {
+        "class", "interface", "function", "parameter", "variable", "type", "keyword", "number"
+    };
+
+    public static readonly string[] SemanticTokenModifiers =
+    {
+        "declaration", "defaultLibrary", "async"
+    };
+
+    public DocumentSymbol[] GetDocumentSymbols()
+    {
+        var result = new List<DocumentSymbol>();
+
+        foreach (var symbol in symbols.Where(item => item.Kind != SharpThonSymbolKind.Parameter))
+        {
+            var startOffset = symbol.DeclarationOffset;
+            var lineStartIndex = startOffset == 0 ? -1 : source.LastIndexOf('\n', startOffset - 1);
+            var lineStart = lineStartIndex + 1;
+            var lineEnd = source.IndexOf('\n', startOffset);
+            if (lineEnd < 0)
+                lineEnd = source.Length;
+
+            var kind = symbol.Kind switch
+            {
+                SharpThonSymbolKind.Function => SymbolKind.Function,
+                SharpThonSymbolKind.Class => SymbolKind.Class,
+                SharpThonSymbolKind.Interface => SymbolKind.Interface,
+                _ => SymbolKind.Variable
+            };
+
+            result.Add(new DocumentSymbol
+            {
+                Name = symbol.Name,
+                Detail = symbol.Signature,
+                Kind = kind,
+                Range = new LspRange
+                {
+                    Start = GetPosition(lineStart),
+                    End = GetPosition(Math.Max(lineEnd, startOffset + symbol.Name.Length))
+                },
+                SelectionRange = CreateRange(startOffset, startOffset + symbol.Name.Length),
+                Children = Array.Empty<DocumentSymbol>()
+            });
+        }
+
+        return result
+            .OrderBy(item => item.Range.Start.Line)
+            .ThenBy(item => item.Range.Start.Character)
+            .ToArray();
+    }
+
+    public int[] GetSemanticTokenData()
+    {
+        var builtInTypes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Any", "any", "bool", "byte", "char", "decimal", "dict", "double",
+            "dynamic", "float", "int", "list", "long", "object", "set", "short",
+            "str", "string", "tuple", "uint", "ulong", "void", "None"
+        };
+
+        var builtInFunctions = new HashSet<string>(
+            Builtins.Keys,
+            StringComparer.Ordinal);
+
+        var keywordIndex = Array.IndexOf(SemanticTokenTypes, "keyword");
+        var typeIndex = Array.IndexOf(SemanticTokenTypes, "type");
+        var numberIndex = Array.IndexOf(SemanticTokenTypes, "number");
+
+        var candidates = new List<(int Offset, int Length, int Type, int Modifiers)>();
+
+        foreach (Match match in Regex.Matches(
+                     masked,
+                     @"[A-Za-z_][A-Za-z0-9_]*|\b\d+(?:\.\d+)?\b"))
+        {
+            var text = match.Value;
+            if (char.IsDigit(text[0]))
+            {
+                candidates.Add((match.Index, match.Length, numberIndex, 0));
+                continue;
+            }
+
+            var declaration = symbols.FirstOrDefault(
+                symbol => symbol.DeclarationOffset == match.Index);
+
+            if (declaration is not null)
+            {
+                var declarationType = GetSemanticTypeIndex(declaration.Kind);
+                var modifiers = 1; // declaration
+                if (declaration.Kind == SharpThonSymbolKind.Function &&
+                    IsAsyncDeclaration(match.Index))
+                {
+                    modifiers |= 1 << 2;
+                }
+
+                candidates.Add((match.Index, match.Length, declarationType, modifiers));
+                continue;
+            }
+
+            if (Keywords.Contains(text, StringComparer.Ordinal))
+            {
+                var modifiers = text == "async" ? 1 << 2 : 0;
+                candidates.Add((match.Index, match.Length, keywordIndex, modifiers));
+                continue;
+            }
+
+            if (builtInTypes.Contains(text))
+            {
+                candidates.Add((match.Index, match.Length, typeIndex, 1 << 1));
+                continue;
+            }
+
+            if (builtInFunctions.Contains(text))
+            {
+                candidates.Add((
+                    match.Index,
+                    match.Length,
+                    Array.IndexOf(SemanticTokenTypes, "function"),
+                    1 << 1));
+                continue;
+            }
+
+            var resolved = symbols
+                .Where(symbol => symbol.Name == text)
+                .OrderByDescending(symbol => symbol.DeclarationOffset <= match.Index)
+                .ThenByDescending(symbol => symbol.DeclarationOffset)
+                .FirstOrDefault();
+
+            if (resolved is not null)
+            {
+                candidates.Add((
+                    match.Index,
+                    match.Length,
+                    GetSemanticTypeIndex(resolved.Kind),
+                    0));
+            }
+        }
+
+        candidates.Sort((left, right) => left.Offset.CompareTo(right.Offset));
+
+        var data = new List<int>(candidates.Count * 5);
+        var previousLine = 0;
+        var previousCharacter = 0;
+
+        foreach (var candidate in candidates)
+        {
+            var position = GetPosition(candidate.Offset);
+            var deltaLine = position.Line - previousLine;
+            var deltaCharacter = deltaLine == 0
+                ? position.Character - previousCharacter
+                : position.Character;
+
+            data.Add(deltaLine);
+            data.Add(deltaCharacter);
+            data.Add(candidate.Length);
+            data.Add(candidate.Type);
+            data.Add(candidate.Modifiers);
+
+            previousLine = position.Line;
+            previousCharacter = position.Character;
+        }
+
+        return data.ToArray();
+    }
+
+    private static int GetSemanticTypeIndex(SharpThonSymbolKind kind) =>
+        kind switch
+        {
+            SharpThonSymbolKind.Function => Array.IndexOf(SemanticTokenTypes, "function"),
+            SharpThonSymbolKind.Class => Array.IndexOf(SemanticTokenTypes, "class"),
+            SharpThonSymbolKind.Interface => Array.IndexOf(SemanticTokenTypes, "interface"),
+            SharpThonSymbolKind.Parameter => Array.IndexOf(SemanticTokenTypes, "parameter"),
+            _ => Array.IndexOf(SemanticTokenTypes, "variable")
+        };
+
+    private bool IsAsyncDeclaration(int offset)
+    {
+        var lineStartIndex = offset == 0 ? -1 : masked.LastIndexOf('\n', offset - 1);
+        var lineStart = lineStartIndex + 1;
+        return Regex.IsMatch(
+            masked[lineStart..offset],
+            @"\basync\s+def\s*$",
+            RegexOptions.CultureInvariant);
+    }
+
     private static bool IsIdentifierCharacter(char value) =>
         char.IsLetterOrDigit(value) || value == '_';
 }

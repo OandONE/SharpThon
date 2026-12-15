@@ -1,64 +1,115 @@
 # SharpThon for Visual Studio Code
 
-Language support for SharpThon .spy files, with editor grammar, snippets, and
-the SharpThon Language Server.
+SharpThon language support for Visual Studio Code. The extension activates for
+`.spy` files and connects to the .NET Language Server included in this repository.
 
-## Current features
+## Features
 
-- Syntax highlighting for SharpThon keywords, declarations, built-ins, types,
-  strings, comments, operators, and numeric literals.
+### Editor experience
+
+- TextMate syntax highlighting for language keywords, declarations, built-ins,
+  primitive types, strings, comments, operators, and numeric literals.
+- Semantic highlighting for declared functions, parameters, variables, classes,
+  interfaces, built-in types, and built-in functions.
 - Bracket matching, auto-closing pairs, indentation rules, and region folding.
-- Function, class, control-flow, exception, and output snippets.
-- Language Server integration for completion, hover information, and diagnostics.
-- Commands to restart the Language Server and inspect its output.
+- Snippets for functions, classes, control flow, exceptions, and output.
 
-The language server is under active development. Semantic completion,
-go-to-definition, references, rename, formatting, and code actions require
-reliable symbol and type information and are not claimed as implemented here.
-The extension does not currently provide a debugger.
+### Language intelligence
 
-## Development
+- Context-aware completion for keywords, declarations, built-ins, and type names.
+- Type-aware completion after parameter and variable annotations.
+- Hover information for declared symbols and built-in functions.
+- Signature help with parameter names and types.
+- Go to Definition and Find All References within the active document.
+- Document Outline / symbol list.
+- Live parser diagnostics and conservative static type diagnostics.
 
-From this directory, install dependencies and compile the extension:
+### Static type diagnostics
+
+The current checker reports common, confidently detectable issues:
+
+- Passing an incompatible argument type to a typed function parameter.
+- Missing or extra required function arguments.
+- Assigning an incompatible initializer to an explicitly typed variable.
+- Using a default parameter value that conflicts with its annotation.
+- Returning a value that conflicts with the declared return type.
+
+For example, the following is reported because `False` is a boolean, not an integer:
+
+```sharpthon
+async def h(a: int) -> None:
+    return None
+
+await h(False)
+```
+
+The checker is deliberately conservative. Expressions whose types cannot be
+resolved are treated as unknown instead of being reported as errors. This is
+not yet a complete Pyright/Pylance-equivalent type checker. Cross-file symbol
+resolution, flow-sensitive inference, full class/member typing, generic
+constraints, and import-aware workspace indexing are still in development.
+
+## Requirements
+
+- Visual Studio Code 1.85 or newer.
+- .NET 8 SDK or runtime to launch the Language Server.
+- Node.js and npm only when building or packaging the VS Code extension.
+
+## Install / develop
+
+From this directory:
 
 ```sh
 npm install
 npm run compile
 ```
 
-Open the repository root in VS Code, then launch **Run SharpThon Extension**
-from the Run and Debug view. The Extension Development Host opens with the
-repository as its workspace. Open a .spy file to activate the extension.
+Open the repository root in VS Code. Use **Run and Debug → Run SharpThon
+Extension** to launch the Extension Development Host, then open a `.spy` file.
 
-The extension starts the adjacent server project by default:
+By default, the extension starts the adjacent Language Server project:
 
 ```sh
 dotnet run --project ../sharpton_cs/SharpThon.LSP/SharpThon.LSP.csproj --no-launch-profile
 ```
 
-The Language Server currently targets .NET 8. Install the matching .NET runtime
-or SDK to run it. To use a prebuilt server, set sharpthon.server.path to an
-absolute path to SharpThon.LSP.dll (executed by dotnet) or a server executable.
+To use a prebuilt server, set `sharpthon.server.path` to an absolute path to
+`SharpThon.LSP.dll` (it is launched with `dotnet`) or to a server executable.
 Relative paths are resolved from the first workspace folder.
+
+## Tests
+
+Run the language server and compiler tests from the repository root:
+
+```sh
+dotnet test sharpton_cs/SharpThon.Tests/SharpThon.Tests.csproj
+```
+
+Compile the extension from this directory:
+
+```sh
+npm run compile
+```
+
+## Commands
+
+- **SharpThon: Restart Language Server** — restart the language server.
+- **SharpThon: Show Language Server Output** — open the SharpThon output channel.
 
 ## Versioning
 
-The VS Code extension has its own version and release cycle, independent of
-the SharpThon language/runtime version.
+The VS Code extension is versioned independently from the SharpThon language
+and runtime. Its package version and release cycle do not need to match the
+SharpThon compiler/runtime version.
 
+## Roadmap
 
-## Semantic language features
+- Workspace-wide and cross-file symbol indexing.
+- Import-aware auto-import completion and import code actions.
+- More complete type inference, scopes, class members, and generic typing.
+- Rename and additional refactorings.
+- Code actions and quick fixes.
+- Inlay hints and formatting.
+- Workspace configuration and analysis performance improvements.
 
-The Language Server provides document-local semantic editor features:
-
-- Type-aware completion after parameter and variable annotations.
-- Suggestions for declared functions, classes and variables, plus built-in types,
-  functions and language keywords.
-- Hover information for declared symbols and built-in functions.
-- Signature help while entering function arguments.
-- Go to Definition and Find All References within the active document.
-
-The current semantic index is document-scoped. Workspace-wide indexing,
-cross-file resolution, flow-sensitive type analysis, rename and code actions
-remain future work. This is an incremental foundation, not a claim of
-Pyright/Pylance-level type checking.
+A debugger is intentionally outside the current extension scope.

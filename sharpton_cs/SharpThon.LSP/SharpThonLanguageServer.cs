@@ -32,6 +32,16 @@ public sealed class SharpThonLanguageServer
                 CompletionProvider = new CompletionOptions(),
                 DefinitionProvider = true,
                 ReferencesProvider = true,
+                DocumentSymbolProvider = true,
+                SemanticTokensOptions = new SemanticTokensOptions
+                {
+                    Full = true,
+                    Legend = new SemanticTokensLegend
+                    {
+                        TokenTypes = SharpThonDocumentAnalysis.SemanticTokenTypes,
+                        TokenModifiers = SharpThonDocumentAnalysis.SemanticTokenModifiers
+                    }
+                },
                 SignatureHelpProvider = new SignatureHelpOptions
                 {
                     TriggerCharacters = new[] { "(", "," },
@@ -73,6 +83,29 @@ public sealed class SharpThonLanguageServer
 
         var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
         return Task.FromResult(analysis.GetHover(parameters.Position));
+    }
+
+    [JsonRpcMethod(Methods.TextDocumentDocumentSymbolName)]
+    public Task<DocumentSymbol[]> TextDocumentDocumentSymbolAsync(DocumentSymbolParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult(Array.Empty<DocumentSymbol>());
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(analysis.GetDocumentSymbols());
+    }
+
+    [JsonRpcMethod("textDocument/semanticTokens/full")]
+    public Task<SemanticTokens> TextDocumentSemanticTokensAsync(SemanticTokensParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult(new SemanticTokens { Data = Array.Empty<int>() });
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(new SemanticTokens
+        {
+            Data = analysis.GetSemanticTokenData()
+        });
     }
 
     [JsonRpcMethod(Methods.TextDocumentDefinitionName)]
