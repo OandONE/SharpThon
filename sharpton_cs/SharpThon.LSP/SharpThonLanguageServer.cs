@@ -346,7 +346,6 @@ public sealed class SharpThonLanguageServer
         return CreateDiagnostic(safeLine, column, message);
     }
 
-        char.IsLetterOrDigit(value) || value == '_';
 
     private static string StripComment(string line)
     {
