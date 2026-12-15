@@ -1053,7 +1053,27 @@ async with await open_resource() as resource:
 ```
 
 Both forms are also supported at top level. Async generators and async lambdas
-are not implemented yet.
+can be used with the same async constructs:
+
+```spy
+async def values() -> int:
+    await Task.Yield()
+    yield 42
+
+async def transform(value: int, increment: int) -> int:
+    return value + increment
+
+async def run():
+    add = async lambda value, increment: await transform(value, increment)
+    Write(await add(40, 2))
+
+async for value in values():
+    Write(value)
+```
+
+For async generators, the declared return type is the type of each yielded
+value; without an annotation, yielded values use `dynamic`. Async lambdas use
+expression bodies and support one or more parameters.
 
 ### Async Tasks
 
@@ -1430,7 +1450,7 @@ SharpThon/
 | Official documentation (website, PDF)           | ❌          |
 | Python UX libraries via `require` (`os`, `json`, `re`, `sys`, `random`, `math`, `time`) | ✅ Complete |
 | Full `async` / `await` support                  | ✅ Complete |
-| Async generators / async lambdas                | ❌          |
+| Async generators / async lambdas                | ✅ Complete |
 | `async for` / `async with`                      | ✅ Complete |
 | Self-hosting                                    | ❌          |
 | NuGet package                                   | ✅ Complete |

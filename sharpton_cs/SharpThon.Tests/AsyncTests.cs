@@ -142,6 +142,65 @@ public sealed class AsyncTests
         Assert.True(disposedIndex > insideIndex);
     }
 
+    [Fact]
+    public void AsyncGenerator_UsesAnnotatedYieldType()
+    {
+        var code = Transpile(
+            "async def values() -> int:\n" +
+            "    yield 42\n");
+
+        Assert.Contains("async IAsyncEnumerable<int> values()", code);
+        Assert.Contains("yield return 42;", code);
+    }
+
+    [Fact]
+    public void AsyncGenerator_UsesDynamicWhenYieldTypeIsNotAnnotated()
+    {
+        var code = Transpile(
+            "async def values():\n" +
+            "    yield 42\n");
+
+        Assert.Contains("async IAsyncEnumerable<dynamic> values()", code);
+    }
+
+    [Fact]
+    public void AsyncGenerator_CanBeIterated()
+    {
+        var output = Run(
+            "async def values() -> int:\n" +
+            "    await Task.Yield()\n" +
+            "    yield 42\n" +
+            "async for value in values():\n" +
+            "    Write(value)\n");
+
+        Assert.Contains("42", output);
+    }
+
+    [Fact]
+    public void AsyncLambda_CanBeAwaited()
+    {
+        var output = Run(
+            "async def apply(callback: Func<int, int, Task<int>>) -> int:\n" +
+            "    return await callback(40, 2)\n" +
+            "async def run():\n" +
+            "    transform = async lambda value, increment: await Task.FromResult(value + increment)\n" +
+            "    Write(await transform(40, 2))\n" +
+            "    Write(await apply(async lambda value, increment: await Task.FromResult(value + increment)))\n" +
+            "await run()\n");
+
+        var programOutput = output.Split("=== OutPut ===").Last();
+        Assert.Equal(2, programOutput.Split("42", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void AsyncLambdaTextInsideStrings_IsPreserved()
+    {
+        var code = Transpile("Write(\"async lambda value: await transform(value)\")\n");
+
+        Assert.Contains("\"async lambda value: await transform(value)\"", code);
+        Assert.DoesNotContain("\"async (value) =>", code);
+    }
+
     private static string Run(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();
