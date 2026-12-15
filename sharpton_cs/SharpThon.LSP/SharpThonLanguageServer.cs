@@ -28,7 +28,8 @@ public sealed class SharpThonLanguageServer
                     OpenClose = true,
                     Change = TextDocumentSyncKind.Full
                 },
-                HoverProvider = true
+                HoverProvider = true,
+                CompletionProvider = new CompletionOptions()
             }
         };
 
@@ -37,6 +38,40 @@ public sealed class SharpThonLanguageServer
 
     [JsonRpcMethod(Methods.InitializedName)]
     public Task InitializedAsync() => Task.CompletedTask;
+
+    [JsonRpcMethod(Methods.TextDocumentCompletionName)]
+    public Task<CompletionList> TextDocumentCompletionAsync(
+        CompletionParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult(new CompletionList
+            {
+                IsIncomplete = false,
+                Items = Array.Empty<CompletionItem>()
+            });
+
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var position = parameters.Position;
+        if (position.Line < 0 || position.Line >= lines.Length)
+            return Task.FromResult(new CompletionList
+            {
+                IsIncomplete = false,
+                Items = Array.Empty<CompletionItem>()
+            });
+
+        var line = lines[position.Line];
+        var cursor = Math.Clamp(position.Character, 0, line.Length);
+        var prefixStart = cursor;
+        while (prefixStart > 0 && IsIdentifierCharacter(line[prefixStart - 1]))
+            prefixStart--;
+        var prefix = line[prefixStart..cursor];
+
+        return Task.FromResult(new CompletionList
+        {
+            IsIncomplete = false,
+            Items = GetCompletions(text, prefix)
+        });
+    }
 
     [JsonRpcMethod(Methods.TextDocumentHoverName)]
     public Task<Hover?> TextDocumentHoverAsync(TextDocumentPositionParams parameters)
@@ -321,6 +356,82 @@ public sealed class SharpThonLanguageServer
         return declaration.Success
             ? $"```sharpthon\n{declaration.Value.Trim()}\n```"
             : null;
+    }
+
+    private static CompletionItem[] GetCompletions(string source, string prefix)
+    {
+        var completions = new Dictionary<string, CompletionItem>(
+            StringComparer.Ordinal);
+
+        foreach (var keyword in new[]
+                 {
+                     "async", "await", "break", "class", "continue", "def",
+                     "elif", "else", "except", "finally", "for", "from",
+                     "if", "import", "in", "interface", "pass", "require",
+                     "return", "try", "while", "yield"
+                 })
+        {
+            completions.TryAdd(keyword, new CompletionItem
+            {
+                Label = keyword,
+                Kind = CompletionItemKind.Keyword,
+                Detail = "SharpThon keyword"
+            });
+        }
+
+        foreach (var function in new[]
+                 {
+                     "Write", "len", "range", "str", "int", "float", "bool",
+                     "type", "list", "dict", "tuple", "enumerate", "zip",
+                     "sorted", "reversed", "min", "max", "sum", "abs"
+                 })
+        {
+            completions.TryAdd(function, new CompletionItem
+            {
+                Label = function,
+                Kind = CompletionItemKind.Function,
+                Detail = "SharpThon built-in"
+            });
+        }
+
+        foreach (var type in new[]
+                 {
+                     "Any", "bool", "dict", "dynamic", "float", "int", "list",
+                     "long", "None", "object", "str", "string", "tuple", "void"
+                 })
+        {
+            completions.TryAdd(type, new CompletionItem
+            {
+                Label = type,
+                Kind = CompletionItemKind.Class,
+                Detail = "SharpThon type"
+            });
+        }
+
+        foreach (Match declaration in Regex.Matches(
+                     source,
+                     @"(?m)^\s*(?:(?:async|public|private|static)\s+)*(?:def|class|interface)\s+(?<name>[A-Za-z_]\w*)"))
+        {
+            var name = declaration.Groups["name"].Value;
+            var kind = declaration.Value.Contains("class", StringComparison.Ordinal)
+                ? CompletionItemKind.Class
+                : declaration.Value.Contains("interface", StringComparison.Ordinal)
+                    ? CompletionItemKind.Interface
+                    : CompletionItemKind.Function;
+            completions.TryAdd(name, new CompletionItem
+            {
+                Label = name,
+                Kind = kind,
+                Detail = $"Declared in this file ({kind.ToString().ToLowerInvariant()})"
+            });
+        }
+
+        return completions.Values
+            .Where(item => item.Label.StartsWith(
+                prefix,
+                StringComparison.OrdinalIgnoreCase))
+            .OrderBy(item => item.Label, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 
     private static bool TryGetWord(

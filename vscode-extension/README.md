@@ -1,8 +1,9 @@
 # SharpThon VS Code extension
 
 This extension registers `*.spy` files as SharpThon documents and starts the
-`SharpThon.LSP` server over standard input/output. Hover information and
-published diagnostics are provided by the language server.
+`SharpThon.LSP` server over standard input/output. Hover information,
+completion suggestions for SharpThon keywords and built-ins, and published
+diagnostics are provided by the language server.
 
 ## Development
 
