@@ -247,6 +247,76 @@ internal sealed class SharpThonDocumentAnalysis
         };
     }
 
+
+    public DocumentHighlight[] GetDocumentHighlights(LspPosition position)
+    {
+        if (!TryGetWord(position, out var word, out _))
+            return Array.Empty<DocumentHighlight>();
+
+        var symbol = Resolve(word, GetOffset(position));
+        if (symbol is null)
+            return Array.Empty<DocumentHighlight>();
+
+        if (symbols.Count(item => item.Name == word) != 1)
+            return Array.Empty<DocumentHighlight>();
+
+        return GetReferences(position, includeDeclaration: true)
+            .Select(location => new DocumentHighlight
+            {
+                Range = location.Range,
+                Kind = DocumentHighlightKind.Text
+            })
+            .ToArray();
+    }
+
+    public WorkspaceEdit? GetRenameEdit(LspPosition position, string newName)
+    {
+        if (!Regex.IsMatch(
+                newName,
+                @"^[A-Za-z_][A-Za-z0-9_]*$",
+                RegexOptions.CultureInvariant) ||
+            Keywords.Contains(newName, StringComparer.Ordinal) ||
+            BuiltinTypes.Contains(newName, StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        if (!TryGetWord(position, out var oldName, out _))
+            return null;
+
+        var symbol = Resolve(oldName, GetOffset(position));
+        if (symbol is null ||
+            symbol.Kind is not (SharpThonSymbolKind.Function or
+                SharpThonSymbolKind.Class or SharpThonSymbolKind.Interface))
+        {
+            return null;
+        }
+
+        // Do not guess when this identifier is declared more than once.
+        // Local-variable and parameter rename are deliberately disabled until
+        // their lexical scope model is complete.
+        if (symbols.Count(item => item.Name == oldName) != 1)
+            return null;
+
+        var references = GetReferences(position, includeDeclaration: true);
+        if (references.Length == 0)
+            return null;
+
+        return new WorkspaceEdit
+        {
+            Changes = new Dictionary<Uri, TextEdit[]>
+            {
+                [uri] = references
+                    .Select(location => new TextEdit
+                    {
+                        Range = location.Range,
+                        NewText = newName
+                    })
+                    .ToArray()
+            }
+        };
+    }
+
     private void IndexDeclarations()
     {
         var lines = source.Split('\n');

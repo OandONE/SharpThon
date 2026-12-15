@@ -32,6 +32,8 @@ public sealed class SharpThonLanguageServer
                 CompletionProvider = new CompletionOptions(),
                 DefinitionProvider = true,
                 ReferencesProvider = true,
+                DocumentHighlightProvider = true,
+                RenameProvider = true,
                 DocumentSymbolProvider = true,
                 SemanticTokensOptions = new SemanticTokensOptions
                 {
@@ -106,6 +108,27 @@ public sealed class SharpThonLanguageServer
         {
             Data = analysis.GetSemanticTokenData()
         });
+    }
+
+    [JsonRpcMethod("textDocument/documentHighlight")]
+    public Task<DocumentHighlight[]> TextDocumentDocumentHighlightAsync(
+        DocumentHighlightParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult(Array.Empty<DocumentHighlight>());
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(analysis.GetDocumentHighlights(parameters.Position));
+    }
+
+    [JsonRpcMethod("textDocument/rename")]
+    public Task<WorkspaceEdit?> TextDocumentRenameAsync(RenameParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult<WorkspaceEdit?>(null);
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(analysis.GetRenameEdit(parameters.Position, parameters.NewName));
     }
 
     [JsonRpcMethod(Methods.TextDocumentDefinitionName)]
