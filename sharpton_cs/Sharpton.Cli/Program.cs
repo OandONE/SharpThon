@@ -34,30 +34,36 @@ try
 }
 catch (SharpThonCircularImportException exception)
 {
-    Console.WriteLine();
-    Console.WriteLine("=== SharpThon Circular Import Error ===");
-    Console.WriteLine();
-    Console.WriteLine($"File: {exception.SourceFile}");
-    Console.WriteLine($"Line: {exception.LineNumber}");
-    Console.WriteLine();
-    Console.WriteLine("Circular import detected:");
-    Console.WriteLine(string.Join(" -> ", exception.Cycle));
-    Console.WriteLine("===============================");
-    Console.WriteLine();
+    PrintImportError(
+        "SharpThon Circular Import Error",
+        exception.SourceFile,
+        exception.LineNumber,
+        "Circular import detected:",
+        $"Import chain: {string.Join(" -> ", exception.Cycle)}",
+        filepath
+    );
     return 1;
 }
 catch (SharpThonImportException exception)
 {
-    Console.WriteLine();
-    Console.WriteLine("=== SharpThon Import Error ===");
-    Console.WriteLine();
-    Console.WriteLine($"File: {exception.SourceFile}");
-    Console.WriteLine($"Line: {exception.LineNumber}");
-    Console.WriteLine();
-    Console.WriteLine(exception.Message);
-    Console.WriteLine();
-    Console.WriteLine("===============================");
-    Console.WriteLine();
+    PrintImportError(
+        "SharpThon Import Error",
+        exception.SourceFile,
+        exception.LineNumber,
+        exception.Message,
+        sourceFileFallback: filepath
+    );
+    return 1;
+}
+catch (SharpThonLibraryException exception)
+{
+    PrintImportError(
+        "SharpThon Import Error",
+        exception.SourceFile,
+        exception.LineNumber,
+        exception.Message,
+        sourceFileFallback: filepath
+    );
     return 1;
 }
 
@@ -394,6 +400,47 @@ static void PrintRuntimeError(
     );
     Console.WriteLine();
     Console.WriteLine($"{orange}==============================={reset}");
+    Console.WriteLine();
+}
+
+static void PrintImportError(
+    string title,
+    string sourceFile,
+    int lineNumber,
+    string message,
+    string? detail = null,
+    string? sourceFileFallback = null)
+{
+    var file = string.IsNullOrWhiteSpace(sourceFile)
+        ? sourceFileFallback ?? sourceFile
+        : sourceFile;
+
+    Console.WriteLine();
+    Console.WriteLine($"=== {title} ===");
+    Console.WriteLine();
+    Console.WriteLine($"File: {file}");
+    Console.WriteLine($"Line: {lineNumber}");
+
+    if (lineNumber >= 1 && File.Exists(file))
+    {
+        var sourceLines = File.ReadAllLines(file);
+        if (lineNumber <= sourceLines.Length)
+        {
+            Console.WriteLine();
+            PrintSourceContext(lineNumber, sourceLines[lineNumber - 1]);
+        }
+    }
+
+    Console.WriteLine();
+    Console.WriteLine(message);
+
+    if (!string.IsNullOrWhiteSpace(detail))
+    {
+        Console.WriteLine();
+        Console.WriteLine(detail);
+    }
+
+    Console.WriteLine("===============================");
     Console.WriteLine();
 }
 
