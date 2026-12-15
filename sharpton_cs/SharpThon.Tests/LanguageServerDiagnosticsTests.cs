@@ -25,7 +25,33 @@ public sealed class LanguageServerDiagnosticsTests
 
             var diagnostic = Assert.Single(diagnostics);
             Assert.Equal(1, diagnostic.Range.Start.Line);
+            Assert.Equal(7, diagnostic.Range.Start.Character);
             Assert.Contains("missing_module", diagnostic.Message);
+        }
+        finally
+        {
+            CliTestSupport.DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task UnsupportedRequiredLibrary_IsReportedOnItsName()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+
+        try
+        {
+            var sourceFile = Path.Combine(directory, "main.spy");
+            File.WriteAllText(sourceFile, "require unknown_library\n");
+
+            var server = new SharpThonLanguageServer();
+            var diagnostics = await server.TextDocumentDiagnosticsAsync(
+                new TextDocumentIdentifier { Uri = new Uri(sourceFile) });
+
+            var diagnostic = Assert.Single(diagnostics);
+            Assert.Equal(0, diagnostic.Range.Start.Line);
+            Assert.Equal(8, diagnostic.Range.Start.Character);
+            Assert.Contains("unknown_library", diagnostic.Message);
         }
         finally
         {

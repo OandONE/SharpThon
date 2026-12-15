@@ -163,25 +163,28 @@ public sealed class SharpThonLanguageServer
         }
         catch (SharpThonImportException exception)
         {
-            diagnostics.Add(CreateDiagnostic(
+            diagnostics.Add(CreateImportDiagnostic(
+                lines,
                 exception.LineNumber - 1,
-                0,
+                exception.ImportName,
                 exception.Message));
             return diagnostics.ToArray();
         }
         catch (SharpThonCircularImportException exception)
         {
-            diagnostics.Add(CreateDiagnostic(
+            diagnostics.Add(CreateImportDiagnostic(
+                lines,
                 exception.LineNumber - 1,
-                0,
-                exception.Message));
+                exception.Cycle.LastOrDefault(),
+                $"Circular import detected: {string.Join(" -> ", exception.Cycle)}"));
             return diagnostics.ToArray();
         }
         catch (SharpThonLibraryException exception)
         {
-            diagnostics.Add(CreateDiagnostic(
+            diagnostics.Add(CreateImportDiagnostic(
+                lines,
                 exception.LineNumber - 1,
-                0,
+                exception.LibraryName,
                 exception.Message));
             return diagnostics.ToArray();
         }
@@ -255,6 +258,45 @@ public sealed class SharpThonLanguageServer
             Source = "SharpThon",
             Message = message
         };
+
+    private static Diagnostic CreateImportDiagnostic(
+        IReadOnlyList<string> lines,
+        int line,
+        string? importName,
+        string message)
+    {
+        var safeLine = Math.Clamp(line, 0, Math.Max(0, lines.Count - 1));
+        var sourceLine = lines.Count == 0 ? "" : lines[safeLine];
+        var column = 0;
+
+        if (!string.IsNullOrWhiteSpace(importName))
+        {
+            var candidates = new[]
+            {
+                importName,
+                Path.GetFileNameWithoutExtension(importName),
+                Path.GetFileName(importName)
+            };
+
+            foreach (var candidate in candidates.Distinct(StringComparer.Ordinal))
+            {
+                if (string.IsNullOrEmpty(candidate))
+                    continue;
+
+                column = sourceLine.IndexOf(candidate, StringComparison.Ordinal);
+                if (column >= 0)
+                    break;
+            }
+        }
+
+        if (column < 0)
+        {
+            var keyword = Regex.Match(sourceLine, @"\b(?:import|from|require)\b");
+            column = keyword.Success ? keyword.Index : 0;
+        }
+
+        return CreateDiagnostic(safeLine, column, message);
+    }
 
     private static string? Describe(string word, string source)
     {

@@ -1177,6 +1177,11 @@ DivideByZeroException: Attempted to divide by zero.
 
 This makes debugging much easier, especially for developers coming from Python who are used to simple, direct error messages.
 
+Missing modules, packages without an `index.spy`, circular imports, and
+unsupported `require` libraries are reported as SharpThon import errors. The
+CLI includes the source line and import chain where available, while the
+language server highlights the import name in the editor.
+
 ### Error Context Display
 
 SharpThon now shows the actual source code line along with the error, not just the line number.

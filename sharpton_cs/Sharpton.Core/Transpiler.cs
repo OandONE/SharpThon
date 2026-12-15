@@ -15,6 +15,7 @@ public sealed class SharpThonImportException : Exception
     {
         SourceFile = sourceFile;
         LineNumber = lineNumber;
+        ImportName = moduleFileName;
     }
 
     public SharpThonImportException(
@@ -26,10 +27,12 @@ public sealed class SharpThonImportException : Exception
     {
         SourceFile = sourceFile;
         LineNumber = lineNumber;
+        ImportName = packageName;
     }
 
     public string SourceFile { get; }
     public int LineNumber { get; }
+    public string ImportName { get; }
 }
 
 public sealed class SharpThonLibraryException : Exception
@@ -42,10 +45,12 @@ public sealed class SharpThonLibraryException : Exception
     {
         SourceFile = sourceFile;
         LineNumber = lineNumber;
+        LibraryName = libraryName;
     }
 
     public string SourceFile { get; }
     public int LineNumber { get; }
+    public string LibraryName { get; }
 }
 
 public sealed class SharpThonCircularImportException : Exception
@@ -72,6 +77,7 @@ public class Transpiler
     private string? currentInterface;
     private int currentTypeBraceDepth;
     private int sourceBraceDepth;
+    private string? currentSourceFile;
 
     // Prevents circular imports:
     // A -> B -> A
@@ -121,6 +127,7 @@ public class Transpiler
 
     public string TranspileFile(string filepath)
     {
+        currentSourceFile = Path.GetFullPath(filepath);
         InitializeImportTracking(filepath);
 
         var spCode = File.ReadAllText(filepath);
@@ -130,6 +137,7 @@ public class Transpiler
             sourceFile: filepath
         );
 
+        currentSourceFile = Path.GetFullPath(filepath);
         var mainCode = Transpile(processedCode);
 
         if (moduleBodies.Count == 0)
@@ -234,6 +242,7 @@ public class Transpiler
 
     public (string Code, List<int> SourceLineNumbers) TranspileFileWithMapping(string filepath)
     {
+        currentSourceFile = Path.GetFullPath(filepath);
         InitializeImportTracking(filepath);
 
         var spCode = File.ReadAllText(filepath);
@@ -243,6 +252,7 @@ public class Transpiler
             sourceFile: filepath
         );
 
+        currentSourceFile = Path.GetFullPath(filepath);
         var result = TranspileWithMapping(processedCode);
         var mainCode = result.Code;
         var sourceLineNumbers = result.SourceLineNumbers;
@@ -421,8 +431,24 @@ public class Transpiler
 
             if (!allKnown)
             {
-                output.Add(line);
-                continue;
+                var unsupportedLibrary = items
+                    .Select(rawItem =>
+                    {
+                        var aliasMatch = Regex.Match(
+                            rawItem,
+                            @"^(?<name>[A-Za-z_][A-Za-z0-9_]*)\s+as\s+[A-Za-z_][A-Za-z0-9_]*$"
+                        );
+                        return aliasMatch.Success
+                            ? aliasMatch.Groups["name"].Value
+                            : rawItem;
+                    })
+                    .First(name => !SharpThonLibraries.IsSupported(name));
+
+                throw new SharpThonLibraryException(
+                    currentSourceFile ?? "",
+                    lineIndex + 1,
+                    unsupportedLibrary
+                );
             }
 
             foreach (var item in parsedItems)
@@ -1878,6 +1904,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
     private string TranspileModule(string modulePath, string className)
     {
+        currentSourceFile = Path.GetFullPath(modulePath);
         var spCode = File.ReadAllText(modulePath);
         var (processedCode, nestedModules) = ProcessImports(
             spCode,
@@ -1973,9 +2000,11 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
     public void ValidateImports(string spCode, string sourceFile)
     {
+        currentSourceFile = Path.GetFullPath(sourceFile);
         InitializeImportTracking(sourceFile);
+        var processedCode = ProcessRequiredLibraries(spCode);
         ProcessImports(
-            spCode,
+            processedCode,
             allowUsingStatements: true,
             sourceFile: sourceFile
         );
