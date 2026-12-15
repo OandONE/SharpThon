@@ -2874,7 +2874,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     {
         return Regex.IsMatch(
             code,
-            @"^(?:(?:public|private|protected)\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\("
+            @"^(?:(?:public|private|protected)\s+)?(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\("
         );
     }
 

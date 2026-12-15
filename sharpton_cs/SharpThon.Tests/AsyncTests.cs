@@ -33,6 +33,52 @@ public sealed class AsyncTests
     }
 
     [Fact]
+    public void AsyncInterfaceMethods_ReturnAwaitableTypes()
+    {
+        var code = Transpile(
+            "interface IAsyncService:\n" +
+            "    async def get_value() -> int:\n" +
+            "        pass\n" +
+            "    async def run() -> None:\n" +
+            "        pass\n");
+
+        Assert.Contains("Task<int> get_value();", code);
+        Assert.Contains("Task run();", code);
+        Assert.DoesNotContain("async def", code);
+    }
+
+    [Fact]
+    public void AsyncInterfaceImplementation_Runs()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+
+        try
+        {
+            var file = Path.Combine(directory, "AsyncInterface.spy");
+            File.WriteAllText(
+                file,
+                "interface IAsyncService:\n" +
+                "    async def get_value() -> int:\n" +
+                "        pass\n" +
+                "class AsyncService : IAsyncService:\n" +
+                "    async def get_value() -> int:\n" +
+                "        return 42\n" +
+                "async def run():\n" +
+                "    service = AsyncService()\n" +
+                "    Write(await service.get_value())\n" +
+                "await run()\n");
+
+            var output = CliTestSupport.RunCli(file);
+
+            Assert.Contains("42", output);
+        }
+        finally
+        {
+            CliTestSupport.DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
     public void AsyncScript_Runs()
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();
