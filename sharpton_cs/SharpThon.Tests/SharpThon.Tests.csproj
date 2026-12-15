@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Sharpton.Core\Sharpton.Core.csproj" />
     <ProjectReference Include="..\Sharpton.Cli\Sharpton.Cli.csproj" />
+    <ProjectReference Include="..\SharpThon.LSP\SharpThon.LSP.csproj" />
   </ItemGroup>
 
 </Project>
