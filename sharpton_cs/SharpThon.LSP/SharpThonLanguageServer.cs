@@ -287,6 +287,11 @@ public sealed class SharpThonLanguageServer
             if (IsPythonicBlockHeader(code))
                 continue;
 
+            // A standalone function/method/constructor call is a valid
+            // expression statement even though Parser.Line is statement-oriented.
+            if (IsCallExpressionStatement(code))
+                continue;
+
             try
             {
                 SharpThonParser.Line.End().Parse(code);
@@ -304,6 +309,61 @@ public sealed class SharpThonLanguageServer
 
         diagnostics.AddRange(new SharpThonTypeChecker(text, documentUri).Analyze());
         return diagnostics.ToArray();
+    }
+
+
+    private static bool IsCallExpressionStatement(string code)
+    {
+        var candidate = code.Trim().TrimEnd(';').Trim();
+        if (candidate.StartsWith("await ", StringComparison.Ordinal))
+            candidate = candidate[6..].TrimStart();
+
+        var prefix = Regex.Match(
+            candidate,
+            @"^(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*\s*\(");
+
+        if (!prefix.Success)
+            return false;
+
+        var opening = candidate.IndexOf('(', prefix.Index);
+        var depth = 0;
+        var quote = '\0';
+        var escaped = false;
+
+        for (var index = opening; index < candidate.Length; index++)
+        {
+            var current = candidate[index];
+
+            if (quote != '\0')
+            {
+                if (escaped)
+                    escaped = false;
+                else if (current == '\\')
+                    escaped = true;
+                else if (current == quote)
+                    quote = '\0';
+                continue;
+            }
+
+            if (current is '"' or '\'')
+            {
+                quote = current;
+                continue;
+            }
+
+            if (current == '(')
+                depth++;
+            else if (current == ')')
+            {
+                depth--;
+                if (depth == 0)
+                    return candidate[(index + 1)..].Trim().Length == 0;
+                if (depth < 0)
+                    return false;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsPythonicBlockHeader(string code)

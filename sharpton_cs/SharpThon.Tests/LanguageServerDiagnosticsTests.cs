@@ -111,6 +111,62 @@ public sealed class LanguageServerDiagnosticsTests
         }
     }
 
+
+    [Fact]
+    public async Task StandaloneFunctionCall_IsNotReportedAsSyntaxError()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+
+        try
+        {
+            var sourceFile = Path.Combine(directory, "main.spy");
+            File.WriteAllText(
+                sourceFile,
+                "def greet(name: str) -> None:\n" +
+                "    Write(name)\n" +
+                "greet(\"SharpThon\")\n");
+
+            var server = new SharpThonLanguageServer();
+            var diagnostics = await server.TextDocumentDiagnosticsAsync(
+                new TextDocumentIdentifier { Uri = new Uri(sourceFile) });
+
+            Assert.DoesNotContain(diagnostics, item =>
+                item.Message == "SyntaxError: invalid syntax");
+        }
+        finally
+        {
+            CliTestSupport.DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task AwaitedFunctionCall_IsNotReportedAsSyntaxError()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+
+        try
+        {
+            var sourceFile = Path.Combine(directory, "main.spy");
+            File.WriteAllText(
+                sourceFile,
+                "async def h(a: int) -> None:\n" +
+                "    return None\n" +
+                "await h(False)\n");
+
+            var server = new SharpThonLanguageServer();
+            var diagnostics = await server.TextDocumentDiagnosticsAsync(
+                new TextDocumentIdentifier { Uri = new Uri(sourceFile) });
+
+            Assert.DoesNotContain(diagnostics, item =>
+                item.Message == "SyntaxError: invalid syntax");
+            Assert.Contains(diagnostics, item => item.Message.Contains("bool", StringComparison.Ordinal));
+        }
+        finally
+        {
+            CliTestSupport.DeleteDirectory(directory);
+        }
+    }
+
     [Fact]
     public async Task CommentMarkersInsideStrings_AreNotTreatedAsComments()
     {
