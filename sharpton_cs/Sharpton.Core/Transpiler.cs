@@ -4594,9 +4594,10 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         {
             var trimmed = lines[i].TrimStart();
 
-            // `for item in items` and `from x import y` use `in` as syntax,
-            // not as the membership operator.
+            // `for item in items`, `async for item in items`, and `from x
+            // import y` use `in` as syntax, not as the membership operator.
             if (trimmed.StartsWith("for ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("async for ", StringComparison.Ordinal) ||
                 trimmed.StartsWith("from ", StringComparison.Ordinal) ||
                 trimmed.StartsWith("import ", StringComparison.Ordinal) ||
                 trimmed.StartsWith("require ", StringComparison.Ordinal))
@@ -5308,6 +5309,33 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         if (code == "else")
         {
             header = $"else {{{suffix}";
+            return true;
+        }
+
+        var asyncForLoop = Regex.Match(
+            code,
+            @"^async\s+for\s+(?<variable>[A-Za-z_][A-Za-z0-9_]*)\s+in\s+(?<expression>.+)$"
+        );
+
+        if (asyncForLoop.Success)
+        {
+            header =
+                $"await foreach (var {asyncForLoop.Groups["variable"].Value} in " +
+                $"{asyncForLoop.Groups["expression"].Value.Trim()}) {{{suffix}";
+            return true;
+        }
+
+        var asyncWith = Regex.Match(
+            code,
+            @"^async\s+with\s+await\s+(?<expression>.+)\s+as\s+" +
+            @"(?<variable>[A-Za-z_][A-Za-z0-9_]*)$"
+        );
+
+        if (asyncWith.Success)
+        {
+            header =
+                $"await using (var {asyncWith.Groups["variable"].Value} = " +
+                $"await {asyncWith.Groups["expression"].Value.Trim()}) {{{suffix}";
             return true;
         }
 
