@@ -227,8 +227,15 @@ try
             if (sharpThonLine >= 1 && sharpThonLine <= sourceLines.Length)
             {
                 Console.WriteLine();
-                Console.WriteLine(
-                    $"  {sharpThonLine} | {sourceLines[sharpThonLine - 1]}"
+                var sourceColumn = FindSourceColumn(
+                    errorMessage,
+                    sourceLines[sharpThonLine - 1],
+                    reportedColumn
+                );
+                PrintSourceContext(
+                    sharpThonLine,
+                    sourceLines[sharpThonLine - 1],
+                    sourceColumn
                 );
             }
 
@@ -344,6 +351,7 @@ static void PrintRuntimeError(
     }
 
     var exceptionType = exceptionMatch.Groups["type"].Value;
+    var shortExceptionType = exceptionType.Split('.').Last();
     var exceptionMessage = exceptionMatch.Groups["message"].Value.Trim();
 
     const string orange = "\x1b[1;38;2;255;165;0m";
@@ -363,9 +371,11 @@ static void PrintRuntimeError(
             sharpThonLine.Value <= sourceLines.Count)
         {
             Console.WriteLine();
-            Console.WriteLine(
-                $"{orange}  {sharpThonLine.Value} | " +
-                $"{sourceLines[sharpThonLine.Value - 1]}{reset}"
+            PrintSourceContext(
+                sharpThonLine.Value,
+                sourceLines[sharpThonLine.Value - 1],
+                color: orange,
+                reset: reset
             );
         }
     }
@@ -378,13 +388,55 @@ static void PrintRuntimeError(
     Console.WriteLine(
         $"{orange}" +
         (string.IsNullOrEmpty(exceptionMessage)
-            ? exceptionType
-            : $"{exceptionType}: {exceptionMessage}") +
+            ? shortExceptionType
+            : $"{shortExceptionType}: {exceptionMessage}") +
         $"{reset}"
     );
     Console.WriteLine();
     Console.WriteLine($"{orange}==============================={reset}");
     Console.WriteLine();
+}
+
+static void PrintSourceContext(
+    int lineNumber,
+    string sourceLine,
+    int? column = null,
+    string color = "",
+    string reset = "")
+{
+    Console.WriteLine($"{color}  {lineNumber} | {sourceLine}{reset}");
+
+    if (column is not int reportedColumn)
+        return;
+
+    var markerColumn = Math.Clamp(reportedColumn - 1, 0, sourceLine.Length);
+    Console.WriteLine(
+        $"{color}    | {new string(' ', markerColumn)}^{reset}"
+    );
+}
+
+static int FindSourceColumn(
+    string errorMessage,
+    string sourceLine,
+    int generatedColumn)
+{
+    var identifierMatch = System.Text.RegularExpressions.Regex.Match(
+        errorMessage,
+        @"'(?<identifier>[A-Za-z_][A-Za-z0-9_]*)'"
+    );
+
+    if (identifierMatch.Success)
+    {
+        var sourceIndex = sourceLine.IndexOf(
+            identifierMatch.Groups["identifier"].Value,
+            StringComparison.Ordinal
+        );
+
+        if (sourceIndex >= 0)
+            return sourceIndex + 1;
+    }
+
+    return generatedColumn;
 }
 
 static string BuildMappedCSharp(

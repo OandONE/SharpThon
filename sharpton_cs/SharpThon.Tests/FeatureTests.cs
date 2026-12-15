@@ -498,4 +498,33 @@ public sealed class CliFeatureTests
             CliTestSupport.DeleteDirectory(directory);
         }
     }
+
+    [Fact]
+    public void CompileError_ShowsSourceContextAndColumnMarker()
+    {
+        var output = Run(
+            "value = missingName\n");
+
+        Assert.Contains("=== SharpThon Error ===", output);
+        Assert.Contains("File: ", output);
+        Assert.Contains("Line: 1", output);
+        Assert.Contains("1 | value = missingName", output);
+        Assert.Contains("    |         ^", output);
+        Assert.Contains("C# Error: CS0103", output);
+    }
+
+    [Fact]
+    public void RuntimeError_ShowsSourceLineAndReadableExceptionName()
+    {
+        var output = Run(
+            "divisor = int(\"0\")\n" +
+            "value = 1 / divisor\n" +
+            "Write(value)\n");
+
+        Assert.Contains("=== SharpThon Runtime Error ===", output);
+        Assert.Contains("Line: 2", output);
+        Assert.Contains("2 | value = 1 / divisor", output);
+        Assert.Contains("DivideByZeroException:", output);
+        Assert.DoesNotContain("System.DivideByZeroException:", output);
+    }
 }
