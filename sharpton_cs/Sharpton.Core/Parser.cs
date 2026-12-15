@@ -363,6 +363,18 @@ public static class SharpThonParser
         };
     }
 
+    private static string WrapAsyncReturnType(string type)
+    {
+        if (type is "void" or "None")
+            return "Task";
+
+        if (type == "Task" ||
+            type.StartsWith("Task<", StringComparison.Ordinal))
+            return type;
+
+        return $"Task<{type}>";
+    }
+
     public static readonly Parser<string> TypeName =
         Parse.Ref(() =>
             from name in Identifier
@@ -1313,6 +1325,7 @@ public static class SharpThonParser
                 .Text()
                 .Token()
                 .Optional()
+        from asyncKw in Parse.String("async").Text().Token().Optional()
         from defKw in Parse.String("def").Token()
         from name in Identifier
         from openP in Parse.Char('(').Token()
@@ -1333,10 +1346,16 @@ public static class SharpThonParser
             from t in TypeName
             select t
         ).Optional()
+        let declaredType = returnType.IsDefined
+            ? (returnType.Get() == "None"
+                ? "void"
+                : MapTypeName(returnType.Get()))
+            : "void"
+        let methodType = asyncKw.IsDefined
+            ? WrapAsyncReturnType(declaredType)
+            : declaredType
         select $"{(access.IsDefined ? access.Get() + " " : "")}" +
-               $"{(returnType.IsDefined
-                    ? (returnType.Get() == "None" ? "void" : MapTypeName(returnType.Get()))
-                    : "void")} " +
+               $"{methodType} " +
                $"{name}({string.Join(", ", args.GetOrElse(new List<string>()))});";
 
     // Go - fire and forget
