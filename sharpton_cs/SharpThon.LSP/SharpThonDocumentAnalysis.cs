@@ -306,7 +306,7 @@ internal sealed class SharpThonDocumentAnalysis
         {
             Changes = new Dictionary<Uri, TextEdit[]>
             {
-                [uri] = references
+                [uri.ToString()] = references
                     .Select(location => new TextEdit
                     {
                         Range = location.Range,
