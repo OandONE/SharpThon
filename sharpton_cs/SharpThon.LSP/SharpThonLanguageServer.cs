@@ -29,7 +29,14 @@ public sealed class SharpThonLanguageServer
                     Change = TextDocumentSyncKind.Full
                 },
                 HoverProvider = true,
-                CompletionProvider = new CompletionOptions()
+                CompletionProvider = new CompletionOptions(),
+                DefinitionProvider = true,
+                ReferencesProvider = true,
+                SignatureHelpProvider = new SignatureHelpOptions
+                {
+                    TriggerCharacters = new[] { "(", "," },
+                    RetriggerCharacters = new[] { "," }
+                }
             }
         };
 
@@ -50,49 +57,55 @@ public sealed class SharpThonLanguageServer
                 Items = Array.Empty<CompletionItem>()
             });
 
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        var position = parameters.Position;
-        if (position.Line < 0 || position.Line >= lines.Length)
-            return Task.FromResult(new CompletionList
-            {
-                IsIncomplete = false,
-                Items = Array.Empty<CompletionItem>()
-            });
-
-        var line = lines[position.Line];
-        var cursor = Math.Clamp(position.Character, 0, line.Length);
-        var prefixStart = cursor;
-        while (prefixStart > 0 && IsIdentifierCharacter(line[prefixStart - 1]))
-            prefixStart--;
-        var prefix = line[prefixStart..cursor];
-
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
         return Task.FromResult(new CompletionList
         {
             IsIncomplete = false,
-            Items = GetCompletions(text, prefix)
+            Items = analysis.GetCompletions(parameters.Position)
         });
     }
 
     [JsonRpcMethod(Methods.TextDocumentHoverName)]
     public Task<Hover?> TextDocumentHoverAsync(TextDocumentPositionParams parameters)
     {
-        if (!TryGetText(parameters.TextDocument.Uri, out var text) ||
-            !TryGetWord(text, parameters.Position, out var word, out var range))
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
             return Task.FromResult<Hover?>(null);
 
-        var description = Describe(word, text);
-        if (description is null)
-            return Task.FromResult<Hover?>(null);
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(analysis.GetHover(parameters.Position));
+    }
 
-        return Task.FromResult<Hover?>(new Hover
-        {
-            Contents = new MarkupContent
-            {
-                Kind = MarkupKind.Markdown,
-                Value = description
-            },
-            Range = range
-        });
+    [JsonRpcMethod(Methods.TextDocumentDefinitionName)]
+    public Task<Location[]> TextDocumentDefinitionAsync(TextDocumentPositionParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult(Array.Empty<Location>());
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        var definition = analysis.GetDefinition(parameters.Position);
+        return Task.FromResult(definition is null ? Array.Empty<Location>() : new[] { definition });
+    }
+
+    [JsonRpcMethod(Methods.TextDocumentReferencesName)]
+    public Task<Location[]> TextDocumentReferencesAsync(ReferenceParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult(Array.Empty<Location>());
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(analysis.GetReferences(
+            parameters.Position,
+            parameters.Context?.IncludeDeclaration ?? true));
+    }
+
+    [JsonRpcMethod(Methods.TextDocumentSignatureHelpName)]
+    public Task<SignatureHelp?> TextDocumentSignatureHelpAsync(SignatureHelpParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult<SignatureHelp?>(null);
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(analysis.GetSignatureHelp(parameters.Position));
     }
 
     // This public analysis endpoint is also used by didOpen/didChange to
@@ -333,138 +346,6 @@ public sealed class SharpThonLanguageServer
         return CreateDiagnostic(safeLine, column, message);
     }
 
-    private static string? Describe(string word, string source)
-    {
-        var builtIns = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["def"] = "`def name(args) -> Type`\n\nDeclares a SharpThon function.",
-            ["Write"] = "`Write(value)`\n\nWrites a value followed by a newline.",
-            ["go"] = "`go expression`\n\nRuns an expression asynchronously.",
-            ["await"] = "`await go expression`\n\nRuns and awaits an asynchronous expression.",
-            ["import"] = "`import module`\n\nImports a sibling `.spy` module.",
-            ["Any"] = "`Any` maps to C# `object`.",
-            ["str"] = "`str` maps to C# `string`."
-        };
-
-        if (builtIns.TryGetValue(word, out var description))
-            return description;
-
-        var declaration = Regex.Match(
-            source,
-            $@"(?m)^\s*(?:def\s+)?{Regex.Escape(word)}\s*(?:\(([^)]*)\))?\s*(?:->\s*([A-Za-z_]\w*))?");
-
-        return declaration.Success
-            ? $"```sharpthon\n{declaration.Value.Trim()}\n```"
-            : null;
-    }
-
-    private static CompletionItem[] GetCompletions(string source, string prefix)
-    {
-        var completions = new Dictionary<string, CompletionItem>(
-            StringComparer.Ordinal);
-
-        foreach (var keyword in new[]
-                 {
-                     "async", "await", "break", "class", "continue", "def",
-                     "elif", "else", "except", "finally", "for", "from",
-                     "if", "import", "in", "interface", "pass", "require",
-                     "return", "try", "while", "yield"
-                 })
-        {
-            completions.TryAdd(keyword, new CompletionItem
-            {
-                Label = keyword,
-                Kind = CompletionItemKind.Keyword,
-                Detail = "SharpThon keyword"
-            });
-        }
-
-        foreach (var function in new[]
-                 {
-                     "Write", "len", "range", "str", "int", "float", "bool",
-                     "type", "list", "dict", "tuple", "enumerate", "zip",
-                     "sorted", "reversed", "min", "max", "sum", "abs"
-                 })
-        {
-            completions.TryAdd(function, new CompletionItem
-            {
-                Label = function,
-                Kind = CompletionItemKind.Function,
-                Detail = "SharpThon built-in"
-            });
-        }
-
-        foreach (var type in new[]
-                 {
-                     "Any", "bool", "dict", "dynamic", "float", "int", "list",
-                     "long", "None", "object", "str", "string", "tuple", "void"
-                 })
-        {
-            completions.TryAdd(type, new CompletionItem
-            {
-                Label = type,
-                Kind = CompletionItemKind.Class,
-                Detail = "SharpThon type"
-            });
-        }
-
-        foreach (Match declaration in Regex.Matches(
-                     source,
-                     @"(?m)^\s*(?:(?:async|public|private|static)\s+)*(?:def|class|interface)\s+(?<name>[A-Za-z_]\w*)"))
-        {
-            var name = declaration.Groups["name"].Value;
-            var kind = declaration.Value.Contains("class", StringComparison.Ordinal)
-                ? CompletionItemKind.Class
-                : declaration.Value.Contains("interface", StringComparison.Ordinal)
-                    ? CompletionItemKind.Interface
-                    : CompletionItemKind.Function;
-            completions.TryAdd(name, new CompletionItem
-            {
-                Label = name,
-                Kind = kind,
-                Detail = $"Declared in this file ({kind.ToString().ToLowerInvariant()})"
-            });
-        }
-
-        return completions.Values
-            .Where(item => item.Label.StartsWith(
-                prefix,
-                StringComparison.OrdinalIgnoreCase))
-            .OrderBy(item => item.Label, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-    }
-
-    private static bool TryGetWord(
-        string text,
-        LspPosition position,
-        out string word,
-        out LspRange range)
-    {
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        if (position.Line < 0 || position.Line >= lines.Length)
-        {
-            word = string.Empty;
-            range = new LspRange();
-            return false;
-        }
-
-        var line = lines[position.Line];
-        var cursor = Math.Clamp(position.Character, 0, line.Length);
-        var start = cursor;
-        var end = cursor;
-        while (start > 0 && IsIdentifierCharacter(line[start - 1])) start--;
-        while (end < line.Length && IsIdentifierCharacter(line[end])) end++;
-
-        word = line[start..end];
-        range = new LspRange
-        {
-            Start = new LspPosition { Line = position.Line, Character = start },
-            End = new LspPosition { Line = position.Line, Character = end }
-        };
-        return word.Length > 0;
-    }
-
-    private static bool IsIdentifierCharacter(char value) =>
         char.IsLetterOrDigit(value) || value == '_';
 
     private static string StripComment(string line)

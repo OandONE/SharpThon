@@ -45,3 +45,20 @@ Relative paths are resolved from the first workspace folder.
 
 The VS Code extension has its own version and release cycle, independent of
 the SharpThon language/runtime version.
+
+
+## Semantic language features
+
+The Language Server provides document-local semantic editor features:
+
+- Type-aware completion after parameter and variable annotations.
+- Suggestions for declared functions, classes and variables, plus built-in types,
+  functions and language keywords.
+- Hover information for declared symbols and built-in functions.
+- Signature help while entering function arguments.
+- Go to Definition and Find All References within the active document.
+
+The current semantic index is document-scoped. Workspace-wide indexing,
+cross-file resolution, flow-sensitive type analysis, rename and code actions
+remain future work. This is an incremental foundation, not a claim of
+Pyright/Pylance-level type checking.
