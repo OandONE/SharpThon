@@ -1,0 +1,179 @@
+using Microsoft.VisualStudio.LanguageServer.Protocol;
+using SharpThon.LSP;
+using Xunit;
+
+namespace SharpThon.Tests;
+
+public sealed class LanguageServerTypeCheckingTests
+{
+    [Fact]
+    public async Task AsyncFunctionCall_RejectsBooleanForIntegerParameter()
+    {
+        var diagnostics = await Analyze(
+            "async def h(a: int) -> None:\n" +
+            "    return None\n" +
+            "await h(False)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(2, diagnostic.Range.Start.Line);
+        Assert.Equal(8, diagnostic.Range.Start.Character);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionHeader_AllowsWhitespaceBeforeColon()
+    {
+        var diagnostics = await Analyze(
+            "def mamad(ch: char) :\n" +
+            "    Write(None)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task FunctionCall_AcceptsMatchingPrimitiveArgument()
+    {
+        var diagnostics = await Analyze(
+            "def h(a: int) -> None:\n" +
+            "    return None\n" +
+            "h(42)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task FunctionCall_RejectsStringForCharacterParameter()
+    {
+        var diagnostics = await Analyze(
+            "def h(ch: char) -> None:\n" +
+            "    return None\n" +
+            "h(\"x\")\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("str", diagnostic.Message);
+        Assert.Contains("char", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionCall_AcceptsSingleQuotedCharacterForCharacterParameter()
+    {
+        var diagnostics = await Analyze(
+            "def h(ch: char) -> None:\n" +
+            "    return None\n" +
+            "h('x')\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task TypedVariable_RejectsIncompatibleInitializer()
+    {
+        var diagnostics = await Analyze("count: int = False\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionCall_ReportsMissingRequiredArguments()
+    {
+        var diagnostics = await Analyze(
+            "def add(a: int, b: int) -> int:\n" +
+            "    return a + b\n" +
+            "add(1)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("expects 2", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionCall_ReportsExtraArguments()
+    {
+        var diagnostics = await Analyze(
+            "def add(a: int) -> int:\n" +
+            "    return a\n" +
+            "add(1, 2)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("but 2 were provided", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionCall_UsesInferredVariableType()
+    {
+        var diagnostics = await Analyze(
+            "value = False\n" +
+            "def consume(number: int) -> None:\n" +
+            "    return None\n" +
+            "consume(value)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task ReturnStatement_RejectsWrongReturnType()
+    {
+        var diagnostics = await Analyze(
+            "def calculate() -> int:\n" +
+            "    return False\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task ReturnStatement_AcceptsNoneForNoneReturnType()
+    {
+        var diagnostics = await Analyze(
+            "async def h(a: int) -> None:\n" +
+            "    return None\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task TypeChecker_IgnoresStringsAndComments()
+    {
+        var diagnostics = await Analyze(
+            "def h(a: int) -> None:\n" +
+            "    return None\n" +
+            "message = \"h(False)\"\n" +
+            "# h(False)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task NumericWidening_AllowsIntegerForDoubleParameter()
+    {
+        var diagnostics = await Analyze(
+            "def h(a: double) -> None:\n" +
+            "    return None\n" +
+            "h(1)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    private static async Task<Diagnostic[]> Analyze(string source)
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+
+        try
+        {
+            var file = Path.Combine(directory, "main.spy");
+            File.WriteAllText(file, source);
+
+            var server = new SharpThonLanguageServer();
+            return await server.TextDocumentDiagnosticsAsync(
+                new TextDocumentIdentifier { Uri = new Uri(file) });
+        }
+        finally
+        {
+            CliTestSupport.DeleteDirectory(directory);
+        }
+    }
+}

@@ -119,7 +119,7 @@ public sealed class SharpThonLanguageServer
         var sourceFile = textDocument.Uri.IsFile
             ? textDocument.Uri.LocalPath
             : null;
-        return Task.FromResult(Analyze(text, sourceFile));
+        return Task.FromResult(Analyze(text, sourceFile, textDocument.Uri));
     }
 
     [JsonRpcMethod(Methods.TextDocumentDidOpenName)]
@@ -194,7 +194,7 @@ public sealed class SharpThonLanguageServer
         return false;
     }
 
-    private static Diagnostic[] Analyze(string text, string? sourceFile)
+    private static Diagnostic[] Analyze(string text, string? sourceFile, Uri documentUri)
     {
         var diagnostics = new List<Diagnostic>();
         var lines = text.Replace("\r\n", "\n").Split('\n');
@@ -269,6 +269,7 @@ public sealed class SharpThonLanguageServer
             }
         }
 
+        diagnostics.AddRange(new SharpThonTypeChecker(text, documentUri).Analyze());
         return diagnostics.ToArray();
     }
 
@@ -283,12 +284,12 @@ public sealed class SharpThonLanguageServer
                Regex.IsMatch(
                    code,
                    @"^(?:(?:public|private|protected|static|async)\s+)*" +
-                   @"def\s+[A-Za-z_]\w*\s*\([^)]*\)(?:\s*->\s*.+)?:$"
+                   @"def\s+[A-Za-z_]\w*\s*\([^)]*\)\s*(?:->\s*.+?)?\s*:$"
                ) ||
                Regex.IsMatch(
                    code,
                    @"^(?:(?:public|private|protected|static)\s+)*" +
-                   @"(?:class|interface)\s+[A-Za-z_]\w*(?:\s*\([^)]*\))?:$"
+                   @"(?:class|interface)\s+[A-Za-z_]\w*(?:\s*\([^)]*\))?\s*:$"
                ) ||
                Regex.IsMatch(code, @"^(?:except|catch)(?:\s+.+)?:$") ||
                Regex.IsMatch(code, @"^async\s+with\s+await\s+.+\s+as\s+\w+:$");

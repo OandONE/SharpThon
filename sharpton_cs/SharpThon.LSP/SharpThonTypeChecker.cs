@@ -1,0 +1,842 @@
+using System.Text.RegularExpressions;
+using Microsoft.VisualStudio.LanguageServer.Protocol;
+using LspPosition = Microsoft.VisualStudio.LanguageServer.Protocol.Position;
+using LspRange = Microsoft.VisualStudio.LanguageServer.Protocol.Range;
+
+namespace SharpThon.LSP;
+
+/// <summary>
+/// Conservative source-level type analysis for declarations that can be
+/// resolved with confidence. Unknown values never produce speculative errors.
+/// </summary>
+internal sealed class SharpThonTypeChecker
+{
+    private static readonly Regex FunctionHeader = new(
+        @"^\s*(?<modifiers>(?:(?:public|private|protected|static|async)\s+)*)def\s+(?<name>[A-Za-z_]\w*)\s*\(");
+    private static readonly Regex ParameterHeader = new(
+        @"^\s*(?<name>[A-Za-z_]\w*)\s*(?::\s*(?<type>[^=]+?))?\s*(?:=\s*(?<default>.*))?$");
+    private static readonly Regex VariableHeader = new(
+        @"^\s*(?<name>[A-Za-z_]\w*)\s*(?::\s*(?<type>[^=]+?))?\s*=(?!=|>)\s*(?<value>.*)$");
+    private static readonly Regex CallExpression = new(
+        @"(?<![A-Za-z0-9_.])(?<name>[A-Za-z_]\w*)\s*\(");
+
+    private readonly string source;
+    private readonly string masked;
+    private readonly Uri uri;
+    private readonly string[] lines;
+    private readonly string[] maskedLines;
+    private readonly List<FunctionInfo> functions = new();
+    private readonly List<VariableInfo> variables = new();
+    private readonly List<Diagnostic> diagnostics = new();
+
+    public SharpThonTypeChecker(string text, Uri documentUri)
+    {
+        source = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+        uri = documentUri;
+        lines = source.Split('\n');
+        masked = MaskCommentsAndStrings(source);
+        maskedLines = masked.Split('\n');
+        IndexFunctions();
+        IndexVariables();
+    }
+
+    public Diagnostic[] Analyze()
+    {
+        CheckParameterDefaults();
+        CheckVariableInitializers();
+        CheckFunctionCalls();
+        CheckReturnStatements();
+
+        return diagnostics
+            .GroupBy(item => (item.Range.Start.Line, item.Range.Start.Character, item.Message))
+            .Select(group => group.First())
+            .OrderBy(item => item.Range.Start.Line)
+            .ThenBy(item => item.Range.Start.Character)
+            .ToArray();
+    }
+
+    private void IndexFunctions()
+    {
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+        {
+            var match = FunctionHeader.Match(maskedLines[lineNumber]);
+            if (!match.Success)
+            {
+                offset += lines[lineNumber].Length + 1;
+                continue;
+            }
+
+            var open = maskedLines[lineNumber].IndexOf(
+                '(', match.Groups["name"].Index + match.Groups["name"].Length);
+            var close = open < 0 ? -1 : FindMatchingDelimiter(masked, offset + open, '(', ')');
+            if (close < 0)
+            {
+                offset += lines[lineNumber].Length + 1;
+                continue;
+            }
+
+            var parameters = ParseParameters(offset + open + 1, close);
+            var lineEnd = FindLineEnd(masked, close + 1);
+            var tail = masked[(close + 1)..lineEnd];
+            var returnMatch = Regex.Match(
+                tail,
+                @"^\s*->\s*(?<type>[A-Za-z_]\w*(?:\s*<[^>]+>)?(?:\?)?)");
+
+            var returnType = returnMatch.Success
+                ? NormalizeType(returnMatch.Groups["type"].Value)
+                : "dynamic";
+
+            var name = match.Groups["name"].Value;
+            var signature = $"def {name}({string.Join(", ", parameters.Select(FormatParameter))})";
+            if (returnMatch.Success)
+                signature += $" -> {returnType}";
+
+            var body = FindFunctionBody(lineNumber, offset, close, lineEnd);
+            functions.Add(new FunctionInfo(
+                name,
+                parameters,
+                returnType,
+                signature,
+                offset + match.Groups["name"].Index,
+                body.Start,
+                body.End,
+                Regex.IsMatch(match.Groups["modifiers"].Value, @"\basync\b")));
+
+            offset += lines[lineNumber].Length + 1;
+        }
+    }
+
+    private IReadOnlyList<ParameterInfo> ParseParameters(int start, int end)
+    {
+        var parameters = new List<ParameterInfo>();
+
+        foreach (var segment in SplitTopLevel(start, end, ','))
+        {
+            var raw = source[segment.Start..segment.End];
+            if (raw.Trim().Length == 0)
+                continue;
+
+            var match = ParameterHeader.Match(raw.Trim());
+            if (!match.Success)
+                continue;
+
+            var defaultValue = match.Groups["default"].Success
+                ? match.Groups["default"].Value.Trim()
+                : null;
+            var type = match.Groups["type"].Success
+                ? NormalizeType(match.Groups["type"].Value)
+                : defaultValue is not null
+                    ? InferExpressionType(defaultValue, segment.Start)
+                    : "dynamic";
+
+            var nameOffset = segment.Start + raw.IndexOf(
+                match.Groups["name"].Value, StringComparison.Ordinal);
+
+            parameters.Add(new ParameterInfo(
+                match.Groups["name"].Value,
+                type,
+                defaultValue,
+                nameOffset,
+                defaultValue is not null));
+        }
+
+        return parameters;
+    }
+
+    private void IndexVariables()
+    {
+        foreach (var function in functions)
+        {
+            foreach (var parameter in function.Parameters)
+            {
+                variables.Add(new VariableInfo(
+                    parameter.Name,
+                    parameter.Type,
+                    parameter.DeclarationOffset,
+                    function.BodyStart,
+                    function.BodyEnd));
+            }
+        }
+
+        var offset = 0;
+        for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+        {
+            var clean = maskedLines[lineNumber].TrimStart();
+
+            if (clean.StartsWith("def ", StringComparison.Ordinal) ||
+                clean.StartsWith("async def ", StringComparison.Ordinal) ||
+                clean.StartsWith("class ", StringComparison.Ordinal) ||
+                clean.StartsWith("interface ", StringComparison.Ordinal) ||
+                clean.StartsWith("return ", StringComparison.Ordinal) ||
+                clean.StartsWith("import ", StringComparison.Ordinal) ||
+                clean.StartsWith("from ", StringComparison.Ordinal) ||
+                clean.StartsWith("require ", StringComparison.Ordinal))
+            {
+                offset += lines[lineNumber].Length + 1;
+                continue;
+            }
+
+            var match = VariableHeader.Match(maskedLines[lineNumber]);
+            if (match.Success)
+            {
+                var name = match.Groups["name"].Value;
+                var initializer = match.Groups["value"].Value.Trim();
+                var explicitType = match.Groups["type"].Success
+                    ? NormalizeType(match.Groups["type"].Value)
+                    : null;
+                var valueOffset = offset + match.Groups["value"].Index;
+                var type = explicitType ?? InferExpressionType(initializer, valueOffset);
+                var scope = FindContainingFunction(offset);
+
+                variables.Add(new VariableInfo(
+                    name,
+                    type,
+                    offset + match.Groups["name"].Index,
+                    scope?.BodyStart ?? 0,
+                    scope?.BodyEnd ?? source.Length));
+            }
+
+            offset += lines[lineNumber].Length + 1;
+        }
+
+        variables.Sort((left, right) => left.DeclarationOffset.CompareTo(right.DeclarationOffset));
+    }
+
+    private void CheckParameterDefaults()
+    {
+        foreach (var function in functions)
+        foreach (var parameter in function.Parameters)
+        {
+            if (!parameter.HasDefault || parameter.DefaultValue is null || IsUnknown(parameter.Type))
+                continue;
+
+            var actual = InferExpressionType(parameter.DefaultValue, parameter.DeclarationOffset);
+            if (IsAssignable(parameter.Type, actual))
+                continue;
+
+            AddDiagnostic(
+                parameter.DeclarationOffset,
+                parameter.Name.Length,
+                $"Default value of type '{actual}' cannot be assigned to parameter '{parameter.Name}' of type '{parameter.Type}'.");
+        }
+    }
+
+    private void CheckVariableInitializers()
+    {
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+        {
+            var match = VariableHeader.Match(maskedLines[lineNumber]);
+
+            if (match.Success && match.Groups["type"].Success)
+            {
+                var expected = NormalizeType(match.Groups["type"].Value);
+                var expression = match.Groups["value"].Value.Trim();
+
+                if (!IsUnknown(expected) && expression.Length > 0)
+                {
+                    var expressionOffset = offset + match.Groups["value"].Index;
+                    var actual = InferExpressionType(expression, expressionOffset);
+
+                    if (!IsAssignable(expected, actual))
+                    {
+                        AddDiagnostic(
+                            expressionOffset,
+                            expression.Length,
+                            $"Expression of type '{actual}' cannot be assigned to variable '{match.Groups["name"].Value}' of type '{expected}'.");
+                    }
+                }
+            }
+
+            offset += lines[lineNumber].Length + 1;
+        }
+    }
+
+    private void CheckFunctionCalls()
+    {
+        foreach (Match match in CallExpression.Matches(masked))
+        {
+            var name = match.Groups["name"].Value;
+            var callOffset = match.Groups["name"].Index;
+
+            if (IsFunctionDeclarationAt(callOffset))
+                continue;
+
+            var function = ResolveFunction(name);
+            if (function is null)
+                continue;
+
+            var open = masked.IndexOf('(', callOffset + name.Length);
+            var close = open < 0 ? -1 : FindMatchingDelimiter(masked, open, '(', ')');
+            if (close < 0)
+                continue;
+
+            var arguments = SplitTopLevel(open + 1, close, ',')
+                .Where(segment => source[segment.Start..segment.End].Trim().Length > 0)
+                .ToArray();
+
+            var required = function.Parameters.Count(parameter => !parameter.HasDefault);
+            if (arguments.Length < required || arguments.Length > function.Parameters.Count)
+            {
+                var expected = required == function.Parameters.Count
+                    ? function.Parameters.Count.ToString()
+                    : $"between {required} and {function.Parameters.Count}";
+
+                AddDiagnostic(
+                    callOffset,
+                    name.Length,
+                    $"Function '{name}' expects {expected} argument(s), but {arguments.Length} were provided.");
+            }
+
+            for (var index = 0; index < Math.Min(arguments.Length, function.Parameters.Count); index++)
+            {
+                var segment = arguments[index];
+                var raw = source[segment.Start..segment.End];
+                var expression = raw.Trim();
+                if (expression.Length == 0)
+                    continue;
+
+                var expected = function.Parameters[index].Type;
+                if (IsUnknown(expected))
+                    continue;
+
+                var start = segment.Start + raw.Length - raw.TrimStart().Length;
+                var actual = InferExpressionType(expression, start);
+
+                if (!IsAssignable(expected, actual))
+                {
+                    AddDiagnostic(
+                        start,
+                        expression.Length,
+                        $"Argument of type '{actual}' cannot be assigned to parameter '{function.Parameters[index].Name}' of type '{expected}' in function '{name}'.");
+                }
+            }
+        }
+    }
+
+    private void CheckReturnStatements()
+    {
+        foreach (var function in functions)
+        {
+            if (IsUnknown(function.ReturnType))
+                continue;
+
+            var offset = 0;
+            for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+            {
+                if (offset >= function.BodyStart && offset < function.BodyEnd)
+                {
+                    var match = Regex.Match(
+                        maskedLines[lineNumber],
+                        @"^\s*return(?:\s+(?<value>.*))?$");
+
+                    if (match.Success)
+                    {
+                        var expression = match.Groups["value"].Value.Trim();
+
+                        if (expression.Length > 0)
+                        {
+                            var valueOffset = offset + match.Groups["value"].Index;
+                            var actual = InferExpressionType(expression, valueOffset);
+
+                            if (!IsAssignable(function.ReturnType, actual))
+                            {
+                                AddDiagnostic(
+                                    valueOffset,
+                                    expression.Length,
+                                    $"Returned expression has type '{actual}', but function '{function.Name}' declares return type '{function.ReturnType}'.");
+                            }
+                        }
+                        else if (!IsAssignable(function.ReturnType, "None"))
+                        {
+                            AddDiagnostic(
+                                offset + lines[lineNumber].IndexOf("return", StringComparison.Ordinal),
+                                6,
+                                $"Function '{function.Name}' must return a value of type '{function.ReturnType}'.");
+                        }
+                    }
+                }
+
+                offset += lines[lineNumber].Length + 1;
+            }
+        }
+    }
+
+    private string InferExpressionType(string expression, int offset)
+    {
+        var value = expression.Trim().TrimEnd(';');
+        if (value.Length == 0)
+            return "unknown";
+
+        while (value.Length >= 2 && value[0] == '(' && value[^1] == ')' &&
+               HasMatchingOuterParentheses(value))
+            value = value[1..^1].Trim();
+
+        if (value.StartsWith("await ", StringComparison.Ordinal))
+            return InferExpressionType(value[6..], offset + expression.IndexOf("await ", StringComparison.Ordinal) + 6);
+
+        if (value is "true" or "false" or "True" or "False")
+            return "bool";
+        if (value is "None" or "null")
+            return "None";
+        if (Regex.IsMatch(value, @"^[+-]?\d+$"))
+            return "int";
+        if (Regex.IsMatch(value, @"^[+-]?\d+\.\d+(?:[eE][+-]?\d+)?[fFdD]?$"))
+            return value.EndsWith("f", StringComparison.OrdinalIgnoreCase) ? "float" : "double";
+
+        if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
+            return "str";
+        if (value.Length >= 3 && value[0] == '\'' && value[^1] == '\'')
+            return value.Length == 3 ? "char" : "str";
+
+        if (value.StartsWith("[", StringComparison.Ordinal))
+            return "list";
+        if (value.StartsWith("{", StringComparison.Ordinal))
+            return "dict";
+
+        var call = Regex.Match(value, @"^(?<await>await\s+)?(?<name>[A-Za-z_]\w*)\s*\(");
+        if (call.Success)
+        {
+            var target = ResolveFunction(call.Groups["name"].Value);
+            if (target is not null)
+                return target.IsAsync && !call.Groups["await"].Success
+                    ? "Task"
+                    : target.ReturnType;
+
+            return call.Groups["name"].Value switch
+            {
+                "str" => "str",
+                "Int" or "int" => "int",
+                "Float" or "float" => "float",
+                "Bool" or "bool" => "bool",
+                "list" => "list",
+                "dict" => "dict",
+                "tuple" => "tuple",
+                _ => "unknown"
+            };
+        }
+
+        if (Regex.IsMatch(value, @"^[A-Za-z_]\w*$"))
+        {
+            var variable = ResolveVariable(value, offset);
+            if (variable is not null)
+                return variable.Type;
+
+            if (ResolveFunction(value) is not null)
+                return "function";
+        }
+
+        if (value.Contains("==", StringComparison.Ordinal) ||
+            value.Contains("!=", StringComparison.Ordinal) ||
+            value.Contains("<=", StringComparison.Ordinal) ||
+            value.Contains(">=", StringComparison.Ordinal) ||
+            value.Contains("&&", StringComparison.Ordinal) ||
+            value.Contains("||", StringComparison.Ordinal) ||
+            value.StartsWith("not ", StringComparison.Ordinal))
+            return "bool";
+
+        if (value.Contains('+') && (value.Contains('"') || value.Contains('\'')))
+            return "str";
+
+        return "unknown";
+    }
+
+    private VariableInfo? ResolveVariable(string name, int offset) =>
+        variables
+            .Where(item =>
+                item.Name == name &&
+                item.DeclarationOffset <= offset &&
+                item.ScopeStart <= offset &&
+                offset <= item.ScopeEnd)
+            .OrderBy(item => item.ScopeEnd - item.ScopeStart)
+            .ThenByDescending(item => item.DeclarationOffset)
+            .FirstOrDefault();
+
+    private FunctionInfo? ResolveFunction(string name)
+    {
+        var matches = functions.Where(function => function.Name == name).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private FunctionInfo? FindContainingFunction(int offset) =>
+        functions
+            .Where(function => function.BodyStart <= offset && offset <= function.BodyEnd)
+            .OrderBy(function => function.BodyEnd - function.BodyStart)
+            .FirstOrDefault();
+
+    private bool IsFunctionDeclarationAt(int offset)
+    {
+        var lineStartIndex = offset == 0 ? -1 : masked.LastIndexOf('\n', offset - 1);
+        return Regex.IsMatch(masked[(lineStartIndex + 1)..offset], @"\bdef\s*$");
+    }
+
+    private (int Start, int End) FindFunctionBody(
+        int lineNumber,
+        int lineOffset,
+        int parameterClose,
+        int lineEnd)
+    {
+        var headerIndent = CountLeadingWhitespace(lines[lineNumber]);
+        var nextLineStart = lineEnd < source.Length ? lineEnd + 1 : source.Length;
+        var openBrace = masked.IndexOf('{', parameterClose + 1);
+        var firstNewLine = masked.IndexOf('\n', parameterClose + 1);
+
+        if (openBrace >= 0 && (firstNewLine < 0 || openBrace < firstNewLine + 1))
+        {
+            var closeBrace = FindMatchingDelimiter(masked, openBrace, '{', '}');
+            if (closeBrace >= 0)
+                return (openBrace + 1, closeBrace);
+        }
+
+        var cursor = nextLineStart;
+        while (cursor < source.Length)
+        {
+            var nextEnd = FindLineEnd(source, cursor);
+            var rawLine = source[cursor..nextEnd];
+
+            if (rawLine.Trim().Length > 0)
+            {
+                if (masked[cursor..nextEnd].Trim() == "{")
+                {
+                    var brace = masked.IndexOf('{', cursor);
+                    var close = FindMatchingDelimiter(masked, brace, '{', '}');
+                    if (close >= 0)
+                        return (brace + 1, close);
+                }
+                break;
+            }
+
+            cursor = nextEnd + 1;
+        }
+
+        cursor = nextLineStart;
+        while (cursor < source.Length)
+        {
+            var nextEnd = FindLineEnd(source, cursor);
+            var rawLine = source[cursor..nextEnd];
+
+            if (rawLine.Trim().Length > 0 &&
+                CountLeadingWhitespace(rawLine) <= headerIndent)
+                return (nextLineStart, cursor);
+
+            cursor = nextEnd + 1;
+        }
+
+        return (nextLineStart, source.Length);
+    }
+
+    private void AddDiagnostic(int offset, int length, string message)
+    {
+        var start = GetPosition(Math.Clamp(offset, 0, source.Length));
+        var end = GetPosition(Math.Clamp(offset + Math.Max(1, length), 0, source.Length));
+
+        diagnostics.Add(new Diagnostic
+        {
+            Range = new LspRange { Start = start, End = end },
+            Severity = DiagnosticSeverity.Error,
+            Source = "SharpThon",
+            Message = message
+        });
+    }
+
+    private LspPosition GetPosition(int offset)
+    {
+        var safe = Math.Clamp(offset, 0, source.Length);
+        var line = 0;
+        var lineStart = 0;
+
+        for (var index = 0; index < safe; index++)
+        {
+            if (source[index] != '\n')
+                continue;
+
+            line++;
+            lineStart = index + 1;
+        }
+
+        return new LspPosition { Line = line, Character = safe - lineStart };
+    }
+
+    private static string NormalizeType(string value)
+    {
+        var normalized = Regex.Replace(value.Trim(), @"\s+", string.Empty);
+        return normalized switch
+        {
+            "string" or "System.String" => "str",
+            "System.Int32" => "int",
+            "System.Boolean" => "bool",
+            "System.Char" => "char",
+            "void" => "None",
+            _ => normalized
+        };
+    }
+
+    private static bool IsUnknown(string type) =>
+        string.IsNullOrWhiteSpace(type) ||
+        type is "unknown" or "dynamic" or "Any" or "any" or "object";
+
+    private static bool IsAssignable(string expectedType, string actualType)
+    {
+        var expected = NormalizeType(expectedType);
+        var actual = NormalizeType(actualType);
+
+        if (IsUnknown(expected) || IsUnknown(actual))
+            return true;
+
+        if (actual == "None")
+            return expected is "None" or "null" ||
+                   expected.EndsWith("?", StringComparison.Ordinal);
+
+        if (expected.EndsWith("?", StringComparison.Ordinal))
+            expected = expected[..^1];
+
+        if (expected == actual)
+            return true;
+
+        if (expected == "float" && actual is "int" or "float")
+            return true;
+        if (expected == "double" && actual is "int" or "long" or "float" or "double")
+            return true;
+        if (expected == "decimal" && actual is "int" or "long" or "decimal")
+            return true;
+        if (expected == "long" && actual == "int")
+            return true;
+
+        return false;
+    }
+
+    private static string FormatParameter(ParameterInfo parameter)
+    {
+        var value = $"{parameter.Name}: {parameter.Type}";
+        return parameter.HasDefault ? $"{value} = {parameter.DefaultValue}" : value;
+    }
+
+    private static bool HasMatchingOuterParentheses(string value)
+    {
+        var depth = 0;
+
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (value[index] == '(')
+                depth++;
+            else if (value[index] == ')')
+            {
+                depth--;
+                if (depth == 0 && index < value.Length - 1)
+                    return false;
+            }
+        }
+
+        return depth == 0;
+    }
+
+    private static int FindMatchingDelimiter(string text, int start, char opening, char closing)
+    {
+        if (start < 0 || start >= text.Length || text[start] != opening)
+            return -1;
+
+        var depth = 0;
+        for (var index = start; index < text.Length; index++)
+        {
+            if (text[index] == opening)
+                depth++;
+            else if (text[index] == closing && --depth == 0)
+                return index;
+        }
+
+        return -1;
+    }
+
+    private IEnumerable<(int Start, int End)> SplitTopLevel(int start, int end, char separator)
+    {
+        var segmentStart = start;
+        var round = 0;
+        var square = 0;
+        var curly = 0;
+        var angle = 0;
+
+        for (var index = start; index < end; index++)
+        {
+            switch (masked[index])
+            {
+                case '(':
+                    round++;
+                    break;
+                case ')':
+                    round = Math.Max(0, round - 1);
+                    break;
+                case '[':
+                    square++;
+                    break;
+                case ']':
+                    square = Math.Max(0, square - 1);
+                    break;
+                case '{':
+                    curly++;
+                    break;
+                case '}':
+                    curly = Math.Max(0, curly - 1);
+                    break;
+                case '<':
+                    angle++;
+                    break;
+                case '>':
+                    angle = Math.Max(0, angle - 1);
+                    break;
+            }
+
+            if (masked[index] != separator || round + square + curly + angle != 0)
+                continue;
+
+            yield return (segmentStart, index);
+            segmentStart = index + 1;
+        }
+
+        if (segmentStart <= end)
+            yield return (segmentStart, end);
+    }
+
+    private static int FindLineEnd(string text, int start)
+    {
+        var end = text.IndexOf('\n', start);
+        return end < 0 ? text.Length : end;
+    }
+
+    private static int CountLeadingWhitespace(string line)
+    {
+        var index = 0;
+        while (index < line.Length && line[index] is ' ' or '\t')
+            index++;
+        return index;
+    }
+
+    private static string MaskCommentsAndStrings(string text)
+    {
+        var chars = text.ToCharArray();
+        var quote = '\0';
+        var triple = false;
+        var escaped = false;
+        var lineComment = false;
+        var blockComment = false;
+
+        for (var index = 0; index < text.Length; index++)
+        {
+            var current = text[index];
+
+            if (lineComment)
+            {
+                if (current == '\n')
+                    lineComment = false;
+                else
+                    chars[index] = ' ';
+                continue;
+            }
+
+            if (blockComment)
+            {
+                if (current == '*' && index + 1 < text.Length && text[index + 1] == '/')
+                {
+                    chars[index] = chars[index + 1] = ' ';
+                    index++;
+                    blockComment = false;
+                }
+                else if (current != '\n')
+                    chars[index] = ' ';
+                continue;
+            }
+
+            if (quote != '\0')
+            {
+                if (current == '\n')
+                {
+                    if (!triple)
+                    {
+                        quote = '\0';
+                        escaped = false;
+                    }
+                    continue;
+                }
+
+                if (triple && index + 2 < text.Length &&
+                    text[index] == quote && text[index + 1] == quote && text[index + 2] == quote)
+                {
+                    chars[index] = chars[index + 1] = chars[index + 2] = ' ';
+                    index += 2;
+                    quote = '\0';
+                    triple = false;
+                    continue;
+                }
+
+                chars[index] = ' ';
+                if (!triple && !escaped && current == quote)
+                    quote = '\0';
+                if (!triple && !escaped && current == '\\')
+                    escaped = true;
+                else
+                    escaped = false;
+                continue;
+            }
+
+            if (current is '"' or '\'')
+            {
+                quote = current;
+                triple = index + 2 < text.Length &&
+                         text[index + 1] == current && text[index + 2] == current;
+                chars[index] = ' ';
+                if (triple)
+                {
+                    chars[index + 1] = chars[index + 2] = ' ';
+                    index += 2;
+                }
+                continue;
+            }
+
+            if (current == '/' && index + 1 < text.Length && text[index + 1] == '*')
+            {
+                chars[index] = chars[index + 1] = ' ';
+                index++;
+                blockComment = true;
+            }
+            else if (current == '#' ||
+                     (current == '/' && index + 1 < text.Length && text[index + 1] == '/'))
+            {
+                chars[index] = ' ';
+                lineComment = true;
+                if (current == '/')
+                {
+                    chars[index + 1] = ' ';
+                    index++;
+                }
+            }
+        }
+
+        return new string(chars);
+    }
+
+    private sealed record ParameterInfo(
+        string Name,
+        string Type,
+        string? DefaultValue,
+        int DeclarationOffset,
+        bool HasDefault);
+
+    private sealed record FunctionInfo(
+        string Name,
+        IReadOnlyList<ParameterInfo> Parameters,
+        string ReturnType,
+        string Signature,
+        int DeclarationOffset,
+        int BodyStart,
+        int BodyEnd,
+        bool IsAsync);
+
+    private sealed record VariableInfo(
+        string Name,
+        string Type,
+        int DeclarationOffset,
+        int ScopeStart,
+        int ScopeEnd);
+}
