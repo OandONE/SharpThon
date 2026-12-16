@@ -388,7 +388,7 @@ internal sealed class SharpThonTypeChecker
                 AddDiagnostic(
                     callOffset,
                     name.Length,
-                    $"Function '{name}' is missing required argument(s): {string.Join(", ", missing)}.");
+                    $"Function '{name}' expects {function.Parameters.Count} argument(s); missing required argument(s): {string.Join(", ", missing)}.");
             }
 
             if (hasTooManyPositionals)
@@ -396,7 +396,7 @@ internal sealed class SharpThonTypeChecker
                 AddDiagnostic(
                     callOffset,
                     name.Length,
-                    $"Function '{name}' accepts at most {function.Parameters.Count} argument(s), but too many positional arguments were provided.");
+                    $"Function '{name}' expects at most {function.Parameters.Count} argument(s), but {segments.Length} were provided.");
             }
         }
     }
@@ -671,7 +671,7 @@ internal sealed class SharpThonTypeChecker
             return true;
 
         // A value can be assigned to a union when at least one branch accepts it.
-        if (expected.Contains('|', StringComparison.Ordinal))
+        if (expected.Contains('|'))
         {
             return expected
                 .Split('|', StringSplitOptions.RemoveEmptyEntries)
@@ -679,7 +679,7 @@ internal sealed class SharpThonTypeChecker
         }
 
         // A union-valued expression is safe only when every possible branch fits.
-        if (actual.Contains('|', StringComparison.Ordinal))
+        if (actual.Contains('|'))
         {
             return actual
                 .Split('|', StringSplitOptions.RemoveEmptyEntries)
