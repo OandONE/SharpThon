@@ -428,7 +428,18 @@ public sealed class SharpThonLanguageServer
             }
         }
 
-        diagnostics.AddRange(new SharpThonTypeChecker(text, documentUri).Analyze());
+        // Avoid cascading semantic errors on lines that already contain a
+        // syntax error. The parser diagnostic is the actionable issue there.
+        var syntaxErrorLines = diagnostics
+            .Where(item => item.Message == "SyntaxError: invalid syntax")
+            .Select(item => item.Range.Start.Line)
+            .ToHashSet();
+
+        diagnostics.AddRange(
+            new SharpThonTypeChecker(text, documentUri)
+                .Analyze()
+                .Where(item => !syntaxErrorLines.Contains(item.Range.Start.Line)));
+
         diagnostics.AddRange(FindEmptyPythonicSuites(lines));
         return diagnostics.ToArray();
     }
