@@ -257,6 +257,23 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task ParameterUsedOnlyAfterReturn_IsStillMarkedUnused()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def fij(value: int, unused: int) -> int:\\n" +
+            "    return value\\n" +
+            "    Write(unused)\\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Parameter 'unused' is never used", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Hint &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+    }
+
+    [Fact]
     public async Task StatementAfterReturn_IsMarkedUnnecessary()
     {
         var diagnostics = await AnalyzeSource(
