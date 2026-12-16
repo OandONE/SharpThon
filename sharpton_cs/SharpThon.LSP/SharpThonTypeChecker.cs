@@ -281,9 +281,9 @@ internal sealed class SharpThonTypeChecker
         for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
         {
             var function = FindContainingFunction(offset);
+            var line = maskedLines[lineNumber];
             if (function is not null)
             {
-                var line = maskedLines[lineNumber];
                 var global = Regex.Match(
                     line,
                     @"^\s*global\s+(?<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;?\s*$");
