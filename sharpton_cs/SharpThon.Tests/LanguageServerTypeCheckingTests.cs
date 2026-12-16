@@ -362,8 +362,7 @@ public sealed class LanguageServerTypeCheckingTests
             "def first() -> None:\n" +
             "    value = 1\n" +
             "    value = False\n" +
-            "def second() -> None:\n" +
-            "    value = False\n" +
+            "def second(value: bool) -> None:\n" +
             "    value = \"text\"\n");
 
         Assert.Contains(diagnostics, item => item.Message.Contains("bool", StringComparison.Ordinal));
