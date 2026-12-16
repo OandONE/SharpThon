@@ -537,7 +537,7 @@ internal sealed class SharpThonTypeChecker
             // Only reachable reads count as uses. A reference after an
             // unconditional return must not keep an otherwise unused
             // parameter from receiving the unnecessary-code hint.
-            if (usage.IsMatch(line))
+            if (usage.Matches(line).Cast<Match>().Any(match => IsParameterRead(line, match)))
                 return true;
 
             if (Regex.IsMatch(line, @"^\s*return\b"))
@@ -545,6 +545,35 @@ internal sealed class SharpThonTypeChecker
         }
 
         return false;
+    }
+
+    private static bool IsParameterRead(string line, Match match)
+    {
+        var previous = match.Index - 1;
+        while (previous >= 0 && char.IsWhiteSpace(line[previous]))
+            previous--;
+
+        // A property/field with the same spelling is not a variable read.
+        if (previous >= 0 && line[previous] == '.')
+            return false;
+
+        var next = match.Index + match.Length;
+        while (next < line.Length && char.IsWhiteSpace(line[next]))
+            next++;
+
+        // A plain assignment writes the parameter but does not read its value.
+        // Compound assignments are reads and therefore count as usage.
+        if (next < line.Length && line[next] == '=' &&
+            (next + 1 >= line.Length || line[next + 1] != '=' && line[next + 1] != '>'))
+        {
+            return false;
+        }
+
+        // A typed local declaration is also a write/declaration, not a read.
+        if (next < line.Length && line[next] == ':')
+            return false;
+
+        return true;
     }
 
     private IEnumerable<int> GetFunctionBodyLineNumbers(FunctionInfo function)
