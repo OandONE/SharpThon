@@ -1223,38 +1223,193 @@ internal sealed class SharpThonTypeChecker
     {
         foreach (var function in functions)
         {
-            int? returnIndent = null;
-
-            foreach (var lineNumber in GetFunctionBodyLineNumbers(function))
+            // Keep the existing conservative indentation scan for C-style
+            // brace bodies. Off-side suites use branch-aware flow analysis.
+            var bodyStart = Math.Clamp(function.BodyStart, 0, source.Length);
+            if (bodyStart > 0 && masked[bodyStart - 1] == '{')
             {
-                var line = maskedLines[lineNumber];
-                var code = line.Trim();
-                if (code.Length == 0)
-                    continue;
-
-                var indent = CountLeadingWhitespace(lines[lineNumber]);
-                if (returnIndent.HasValue)
-                {
-                    if (indent < returnIndent.Value)
-                        returnIndent = null;
-                    else
-                    {
-                        var firstCodeCharacter = line.Length - line.TrimStart().Length;
-                        AddUnnecessaryDiagnostic(
-                            GetLineStartOffset(lineNumber) + firstCodeCharacter,
-                            Math.Max(1, code.Length),
-                            "Unreachable code: this statement is never executed.");
-                        continue;
-                    }
-                }
-
-                if (Regex.IsMatch(line, @"^\s*return\b"))
-                    returnIndent = indent;
+                CheckBraceBodyUnreachableCode(function);
+                continue;
             }
+
+            var bodyLines = GetFunctionBodyLineNumbers(function)
+                .Select(lineNumber => new FlowLine(
+                    lineNumber,
+                    CountLeadingWhitespace(lines[lineNumber]),
+                    maskedLines[lineNumber].Trim()))
+                .Where(line => line.Code.Length > 0)
+                .ToArray();
+
+            if (bodyLines.Length == 0)
+                continue;
+
+            var index = 0;
+            AnalyzeFlowSuite(bodyLines, ref index, bodyLines[0].Indent);
         }
     }
 
-    private int GetLineStartOffset(int lineNumber)
+    private void CheckBraceBodyUnreachableCode(FunctionInfo function)
+    {
+        int? returnIndent = null;
+
+        foreach (var lineNumber in GetFunctionBodyLineNumbers(function))
+        {
+            var line = maskedLines[lineNumber];
+            var code = line.Trim();
+            if (code.Length == 0)
+                continue;
+
+            var indent = CountLeadingWhitespace(lines[lineNumber]);
+            if (returnIndent.HasValue)
+            {
+                if (indent < returnIndent.Value)
+                    returnIndent = null;
+                else
+                {
+                    ReportUnreachableLine(lineNumber, code);
+                    continue;
+                }
+            }
+
+            if (Regex.IsMatch(line, @"^\s*(?:return|throw)\b"))
+                returnIndent = indent;
+        }
+    }
+
+    private bool AnalyzeFlowSuite(
+        IReadOnlyList<FlowLine> bodyLines,
+        ref int index,
+        int suiteIndent)
+    {
+        var terminated = false;
+
+        while (index < bodyLines.Count)
+        {
+            var line = bodyLines[index];
+            if (line.Indent < suiteIndent)
+                break;
+
+            if (terminated)
+            {
+                ReportUnreachableLine(line.LineNumber, line.Code);
+                index++;
+                continue;
+            }
+
+            // Deeper indentation belongs to the preceding block header.
+            // If no recognized header introduced it, leave syntax validation
+            // to the parser rather than guessing at its control flow.
+            if (line.Indent > suiteIndent)
+            {
+                index++;
+                continue;
+            }
+
+            if (IsIfHeader(line.Code))
+            {
+                if (AnalyzeIfChain(bodyLines, ref index, suiteIndent))
+                    terminated = true;
+                continue;
+            }
+
+            index++;
+
+            if (IsFlowBlockHeader(line.Code))
+            {
+                if (index < bodyLines.Count &&
+                    bodyLines[index].Indent > line.Indent)
+                {
+                    var childIndent = bodyLines[index].Indent;
+                    // A return inside a loop, try block, or nested function
+                    // does not necessarily terminate the containing suite.
+                    _ = AnalyzeFlowSuite(bodyLines, ref index, childIndent);
+                }
+
+                continue;
+            }
+
+            if (Regex.IsMatch(line.Code, @"^(?:return|raise|throw)\b"))
+                terminated = true;
+        }
+
+        return terminated;
+    }
+
+    private bool AnalyzeIfChain(
+        IReadOnlyList<FlowLine> bodyLines,
+        ref int index,
+        int headerIndent)
+    {
+        var hasElse = false;
+        var everyBranchTerminates = true;
+        var firstBranch = true;
+
+        while (index < bodyLines.Count)
+        {
+            var header = bodyLines[index];
+            if (header.Indent != headerIndent ||
+                (firstBranch
+                    ? !IsIfHeader(header.Code)
+                    : !IsIfAlternativeHeader(header.Code)))
+            {
+                break;
+            }
+
+            var isElse = Regex.IsMatch(header.Code, @"^else\s*:\s*$");
+            hasElse |= isElse;
+            index++;
+
+            var branchTerminates = false;
+            if (index < bodyLines.Count &&
+                bodyLines[index].Indent > headerIndent)
+            {
+                var branchIndent = bodyLines[index].Indent;
+                branchTerminates = AnalyzeFlowSuite(
+                    bodyLines,
+                    ref index,
+                    branchIndent);
+            }
+
+            everyBranchTerminates &= branchTerminates;
+            firstBranch = false;
+
+            if (index >= bodyLines.Count ||
+                bodyLines[index].Indent != headerIndent ||
+                !IsIfAlternativeHeader(bodyLines[index].Code))
+            {
+                break;
+            }
+        }
+
+        // Without an else branch, the condition may be false and execution
+        // may continue after the if statement.
+        return hasElse && everyBranchTerminates;
+    }
+
+    private static bool IsIfHeader(string code) =>
+        Regex.IsMatch(code, @"^if\b.+:\s*$");
+
+    private static bool IsIfAlternativeHeader(string code) =>
+        Regex.IsMatch(code, @"^(?:elif\b.+|else)\s*:\s*$");
+
+    private static bool IsFlowBlockHeader(string code) =>
+        Regex.IsMatch(code, @"^(?:async\s+)?(?:for|while|with)\b.+:\s*$") ||
+        Regex.IsMatch(code, @"^(?:try|except(?:\s+.+)?|finally):\s*$") ||
+        (code.StartsWith("def ", StringComparison.Ordinal) && code.EndsWith(':')) ||
+        (code.StartsWith("class ", StringComparison.Ordinal) && code.EndsWith(':')) ||
+        (code.StartsWith("interface ", StringComparison.Ordinal) && code.EndsWith(':'));
+
+    private void ReportUnreachableLine(int lineNumber, string code)
+    {
+        var sourceLine = lines[lineNumber];
+        var firstCodeCharacter = sourceLine.Length - sourceLine.TrimStart().Length;
+        AddUnnecessaryDiagnostic(
+            GetLineStartOffset(lineNumber) + firstCodeCharacter,
+            Math.Max(1, code.Length),
+            "Unreachable code: this statement is never executed.");
+    }
+
+private int GetLineStartOffset(int lineNumber)
     {
         var offset = 0;
         for (var line = 0; line < lineNumber; line++)
@@ -2153,6 +2308,11 @@ internal sealed class SharpThonTypeChecker
         int BodyStart,
         int BodyEnd,
         bool IsAsync);
+
+    private sealed record FlowLine(
+        int LineNumber,
+        int Indent,
+        string Code);
 
     private sealed record VariableInfo(
         string Name,
