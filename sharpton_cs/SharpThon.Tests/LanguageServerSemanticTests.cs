@@ -561,7 +561,7 @@ public sealed class LanguageServerSemanticTests
 
             Assert.NotNull(signature);
             Assert.Contains(signature!.Signatures, item => item.Label.Contains("WriteLine(", StringComparison.Ordinal));
-            Assert.Contains(signature.Signatures, item => item.Parameters.Length > 0);
+            Assert.Contains(signature!.Signatures!, item => item.Parameters!.Length > 0);
         }
         finally { CliTestSupport.DeleteDirectory(directory); }
     }
@@ -618,7 +618,7 @@ public sealed class LanguageServerSemanticTests
             Assert.NotNull(action.Edit);
             Assert.Equal(
                 "result: int = get_number()",
-                action.Edit!.Changes[new Uri(path).ToString()][0].NewText);
+                action.Edit!.Changes![new Uri(path).ToString()]![0].NewText);
         }
         finally { CliTestSupport.DeleteDirectory(directory); }
     }
