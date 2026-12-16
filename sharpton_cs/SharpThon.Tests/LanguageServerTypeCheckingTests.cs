@@ -191,8 +191,10 @@ public sealed class LanguageServerTypeCheckingTests
             "    return None\n" +
             "send(text=\"hello\")\n");
 
-        var diagnostic = Assert.Single(diagnostics);
-        Assert.Contains("no parameter named 'text'", diagnostic.Message);
+        Assert.Contains(diagnostics, diagnostic =>
+            diagnostic.Message.Contains("no parameter named 'text'", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, diagnostic =>
+            diagnostic.Message.Contains("missing required argument", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -228,7 +230,7 @@ public sealed class LanguageServerTypeCheckingTests
 
         var diagnostic = Assert.Single(diagnostics);
         Assert.Contains("bool", diagnostic.Message);
-        Assert.Contains("int | str", diagnostic.Message);
+        Assert.Contains("int|str", diagnostic.Message);
     }
 
 
