@@ -371,6 +371,20 @@ public sealed class LanguageServerTypeCheckingTests
         Assert.Contains(diagnostics, item => item.Message.Contains("str", StringComparison.Ordinal));
     }
 
+
+    [Fact]
+    public async Task UnionReturnValue_IsAssignableToTheSameUnion()
+    {
+        var diagnostics = await Analyze(
+            "def choose(flag: bool) -> int | str:\n" +
+            "    if flag:\n" +
+            "        return 1\n" +
+            "    return \"text\"\n" +
+            "value: int | str = choose(True)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<Diagnostic[]> Analyze(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

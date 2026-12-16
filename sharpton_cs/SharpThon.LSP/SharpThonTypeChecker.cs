@@ -806,20 +806,21 @@ internal sealed class SharpThonTypeChecker
         if (IsUnknown(expected) || IsUnknown(actual))
             return true;
 
-        // A value can be assigned to a union when at least one branch accepts it.
-        if (expected.Contains('|'))
+        var expectedBranches = expected.Split('|', StringSplitOptions.RemoveEmptyEntries);
+        var actualBranches = actual.Split('|', StringSplitOptions.RemoveEmptyEntries);
+
+        // Every possible actual type must be accepted by at least one expected branch.
+        if (actualBranches.Length > 1)
         {
-            return expected
-                .Split('|', StringSplitOptions.RemoveEmptyEntries)
-                .Any(candidate => IsAssignable(candidate, actual));
+            return actualBranches.All(actualBranch =>
+                expectedBranches.Any(expectedBranch =>
+                    IsAssignable(expectedBranch, actualBranch)));
         }
 
-        // A union-valued expression is safe only when every possible branch fits.
-        if (actual.Contains('|'))
+        if (expectedBranches.Length > 1)
         {
-            return actual
-                .Split('|', StringSplitOptions.RemoveEmptyEntries)
-                .All(candidate => IsAssignable(expected, candidate));
+            return expectedBranches.Any(expectedBranch =>
+                IsAssignable(expectedBranch, actual));
         }
 
         if (actual == "None")
