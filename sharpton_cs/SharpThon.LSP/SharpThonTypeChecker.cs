@@ -290,11 +290,19 @@ internal sealed class SharpThonTypeChecker
                 loopIndentsByScope[scopeId] = loopIndents;
             }
 
+            var line = maskedLines[lineNumber];
+            if (line.Trim().Length == 0)
+            {
+                // Blank/comment-only lines do not close an off-side loop suite,
+                // even when the editor leaves them at column zero.
+                offset += lines[lineNumber].Length + 1;
+                continue;
+            }
+
             var indent = CountLeadingWhitespace(lines[lineNumber]);
             while (loopIndents.Count > 0 && indent <= loopIndents.Peek())
                 loopIndents.Pop();
 
-            var line = maskedLines[lineNumber];
             var loopControl = Regex.Match(line, @"^\s*(?<keyword>break|continue)\b");
             if (loopControl.Success && loopIndents.Count == 0)
             {
