@@ -437,6 +437,35 @@ public sealed class LanguageServerDiagnosticsTests
 
 
     [Fact]
+    public async Task NestedFunctionClosure_UsesOuterLocalVariable()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    value = 10\n" +
+            "    def inner() -> int:\n" +
+            "        return value\n" +
+            "    return inner()\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NestedFunctionShadowing_DoesNotUseOuterVariable()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    value = 10\n" +
+            "    def inner() -> int:\n" +
+            "        value = 20\n" +
+            "        return value\n" +
+            "    return 0\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task LoopTarget_IsRecognizedAsAFunctionLocalName()
     {
         var diagnostics = await AnalyzeSource(
