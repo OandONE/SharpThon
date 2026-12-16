@@ -23,6 +23,7 @@ SharpThon language support for Visual Studio Code. The extension activates for
 - Go to Definition, Find All References, and document highlights within the active document.
 - Rename unique function, class, and interface declarations within the active document.
 - Document Outline / symbol list.
+- Workspace symbol search across currently open SharpThon documents.
 - Live parser diagnostics and conservative static type diagnostics.
 
 ### Static type diagnostics
@@ -107,7 +108,7 @@ SharpThon compiler/runtime version.
 
 ## Roadmap
 
-- Workspace-wide and cross-file symbol indexing.
+- Persistent workspace-wide and cross-file symbol indexing, including closed files.
 - Import-aware auto-import completion and import code actions.
 - More complete type inference, scopes, class members, and generic typing.
 - Scope-aware rename for local variables and parameters, plus additional refactorings.
