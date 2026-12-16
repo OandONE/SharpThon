@@ -638,6 +638,37 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task GlobalParameterDeclaration_IsReported()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def update(value: int) -> int:\n" +
+            "    global value\n" +
+            "    value = 2\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Parameter 'value' cannot be declared global", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public async Task NameCannotBeBothGlobalAndNonlocal_IsReported()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    value = 1\n" +
+            "    def inner() -> int:\n" +
+            "        global value\n" +
+            "        nonlocal value\n" +
+            "        return value\n" +
+            "    return inner()\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("cannot be both global and nonlocal", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public async Task NonlocalWithoutEnclosingBinding_IsReported()
     {
         var diagnostics = await AnalyzeSource(
