@@ -1303,12 +1303,12 @@ public static class SharpThonParser
         from finallyKw in Parse.String("finally").Token()
         select "} finally {";
 
-    // Explicit .NET namespace import.
+    // C# namespace, alias, and generated using-static directives.
     public static readonly Parser<string> UsingStatement =
-        from usingKw in Parse.String("using").Token()
-        from ns in Parse.Regex(@"[A-Za-z_][A-Za-z0-9_.]*").Token()
-        from terminator in Parse.Char(';').Token().Optional()
-        select $"using {ns};";
+        from statement in Parse.Regex(
+            @"using\s+(?:static\s+)?[A-Za-z_][A-Za-z0-9_.]*(?:\s*=\s*[A-Za-z_][A-Za-z0-9_.]*)?\s*;?"
+        )
+        select statement.Trim().TrimEnd(';') + ";";
 
     // import to using
     public static readonly Parser<string> ImportStatement =

@@ -272,4 +272,13 @@ public sealed class LanguageServerDiagnosticsTests
             item.Message == "SyntaxError: invalid syntax");
     }
 
+
+    [Fact]
+    public async Task UsingStaticDirective_DoesNotProduceSyntaxError()
+    {
+        var diagnostics = await AnalyzeSource("using static SomeGeneratedModule;\n");
+        Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
+    }
+
+
 }
