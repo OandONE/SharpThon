@@ -833,6 +833,8 @@ public sealed class LanguageServerDiagnosticsTests
         Assert.DoesNotContain(diagnostics, item =>
             item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
             item.Range.Start.Line == 7);
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
     }
 
     [Fact]
