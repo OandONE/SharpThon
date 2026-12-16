@@ -98,13 +98,19 @@
     "increaseIndentPattern": "^\\s*(?:(?:public|private|protected|static|async)\\s+)*(?:def\\s+[^\\n]*\\)\\s*(?:->\\s*[^:]+)?|class\\s+[^:{]+|interface\\s+[^:{]+|if\\s+.+|elif\\s+.+|else|for\\s+.+|while\\s+.+|try|except(?:\\s+.+)?|finally):\\s*(?:#.*|//.*)?$|^.*\\{\\s*(?:#.*|//.*)?$",
     "decreaseIndentPattern": "^\\s*(?:\\}|\\]|\\)(?!\\s*(?:->[^:]+)?\\s*:)|(?:elif|else|except|finally)\\b.*:)"
   },
-  "offSide": true,
   "onEnterRules": [
     {
       "beforeText": "^\\s*(?:\"\"\"|''')$",
       "afterText": "^(?:\"\"\"|''')$",
       "action": {
         "indentAction": "IndentOutdent"
+      }
+    },
+    {
+      "beforeText": "^\\s*.*$",
+      "previousLineText": "^\\s*return\\b.*$",
+      "action": {
+        "indentAction": "None"
       }
     },
     {
