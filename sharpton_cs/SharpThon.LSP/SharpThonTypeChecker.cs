@@ -183,8 +183,9 @@ internal sealed class SharpThonTypeChecker
             if (match.Success)
             {
                 var name = match.Groups["name"].Value;
-                var valueOffset = offset + match.Groups["value"].Index;
-                var initializer = lines[lineNumber][match.Groups["value"].Index..].Trim();
+                var valueStart = GetAssignmentValueStart(lineNumber, match);
+                var valueOffset = offset + valueStart;
+                var initializer = lines[lineNumber][valueStart..].Trim();
                 var explicitType = match.Groups["type"].Success
                     ? NormalizeType(match.Groups["type"].Value)
                     : null;
@@ -205,6 +206,26 @@ internal sealed class SharpThonTypeChecker
         }
 
         variables.Sort((left, right) => left.DeclarationOffset.CompareTo(right.DeclarationOffset));
+    }
+
+
+    private int GetAssignmentValueStart(int lineNumber, Match match)
+    {
+        var line = maskedLines[lineNumber];
+        var searchStart = match.Groups["name"].Index + match.Groups["name"].Length;
+        var equalsIndex = line.IndexOf('=', searchStart);
+
+        if (equalsIndex < 0)
+            return match.Groups["value"].Index;
+
+        var valueStart = equalsIndex + 1;
+        while (valueStart < lines[lineNumber].Length &&
+               char.IsWhiteSpace(lines[lineNumber][valueStart]))
+        {
+            valueStart++;
+        }
+
+        return valueStart;
     }
 
     private void CheckParameterDefaults()
@@ -237,11 +258,12 @@ internal sealed class SharpThonTypeChecker
             if (match.Success && match.Groups["type"].Success)
             {
                 var expected = NormalizeType(match.Groups["type"].Value);
-                var expression = lines[lineNumber][match.Groups["value"].Index..].Trim();
+                var valueStart = GetAssignmentValueStart(lineNumber, match);
+                var expression = lines[lineNumber][valueStart..].Trim();
 
                 if (!IsUnknown(expected) && expression.Length > 0)
                 {
-                    var expressionOffset = offset + match.Groups["value"].Index;
+                    var expressionOffset = offset + valueStart;
                     var actual = InferExpressionType(expression, expressionOffset);
 
                     if (!IsAssignable(expected, actual))
@@ -270,13 +292,14 @@ internal sealed class SharpThonTypeChecker
             {
                 var name = match.Groups["name"].Value;
                 var previous = ResolvePreviousVariable(name, offset + match.Groups["name"].Index);
-                var expression = lines[lineNumber][match.Groups["value"].Index..].Trim();
+                var valueStart = GetAssignmentValueStart(lineNumber, match);
+                var expression = lines[lineNumber][valueStart..].Trim();
 
                 if (previous is not null &&
                     !IsUnknown(previous.Type) &&
                     expression.Length > 0)
                 {
-                    var expressionOffset = offset + match.Groups["value"].Index;
+                    var expressionOffset = offset + valueStart;
                     var actual = InferExpressionType(expression, expressionOffset);
 
                     if (!IsAssignable(previous.Type, actual))
