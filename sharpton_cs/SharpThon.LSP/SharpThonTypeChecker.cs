@@ -159,10 +159,10 @@ internal sealed class SharpThonTypeChecker
                 var line = maskedLines[lineNumber];
                 var global = Regex.Match(
                     line,
-                    @"^\\s*global\\s+(?!using\\b)(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+                    @"^\s*global\s+(?!using\b)(?<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;?\s*$");
                 var nonlocal = Regex.Match(
                     line,
-                    @"^\\s*nonlocal\\s+(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+                    @"^\s*nonlocal\s+(?<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;?\s*$");
 
                 if (global.Success)
                     AddScopeDeclaration(globalDeclarations, function, global.Groups["names"].Value);
@@ -722,7 +722,7 @@ internal sealed class SharpThonTypeChecker
             var position = GetPosition(offset);
             var line = maskedLines[position.Line];
 
-            if (Regex.IsMatch(line, @"^\\s*(?:global|nonlocal)\\b"))
+            if (Regex.IsMatch(line, @"^\s*(?:global|nonlocal)\b"))
                 continue;
 
             // Import/using directives introduce names; their module and namespace
