@@ -913,7 +913,6 @@ internal sealed class SharpThonDocumentAnalysis
             {
                 Title = $"Add inferred type annotation: {name}: {inferredType}",
                 Kind = CodeActionKind.QuickFix,
-                IsPreferred = true,
                 Edit = new WorkspaceEdit
                 {
                     Changes = new Dictionary<string, TextEdit[]>
