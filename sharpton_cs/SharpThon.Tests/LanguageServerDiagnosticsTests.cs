@@ -840,6 +840,22 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task BreakAfterUnindentedBlankLineInsideLoop_IsAccepted()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def process(items: list) -> int:\n" +
+            "    for item in items:\n" +
+            "\n" +
+            "        break\n" +
+            "    return 0\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "Break statement is not within a loop.");
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
     public async Task BreakOutsideLoop_IsReported()
     {
         var diagnostics = await AnalyzeSource("break\n");
