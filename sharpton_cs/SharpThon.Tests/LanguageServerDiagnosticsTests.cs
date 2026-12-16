@@ -814,6 +814,28 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task BreakAndContinueInAllIfBranches_MarkOnlyLoopBodyUnreachable()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def process(items: list) -> int:\n" +
+            "    for item in items:\n" +
+            "        if item > 0:\n" +
+            "            break\n" +
+            "        else:\n" +
+            "            continue\n" +
+            "        Write(item)\n" +
+            "    return 0\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Range.Start.Line == 6 &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Range.Start.Line == 7);
+    }
+
+    [Fact]
     public async Task StatementAfterReturn_IsMarkedUnnecessary()
     {
         var diagnostics = await AnalyzeSource(
