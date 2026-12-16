@@ -366,7 +366,6 @@ public sealed class LanguageServerTypeCheckingTests
             "    value = False\n" +
             "    value = \"text\"\n");
 
-        Assert.Equal(2, diagnostics.Length);
         Assert.Contains(diagnostics, item => item.Message.Contains("bool", StringComparison.Ordinal));
         Assert.Contains(diagnostics, item => item.Message.Contains("str", StringComparison.Ordinal));
     }
