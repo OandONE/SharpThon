@@ -614,12 +614,12 @@ internal sealed class SharpThonTypeChecker
         var line = maskedLines[position.Line];
         var index = position.Character;
 
-        if (Regex.IsMatch(line, @"^\\s*(?:global|nonlocal)\\b"))
+        if (Regex.IsMatch(line, @"^\s*(?:global|nonlocal)\b"))
             return false;
 
         var forIn = Regex.Match(
             line,
-            @"^\\s*(?:async\\s+)?for\\s+(?<targets>.+?)\\s+in\\b");
+            @"^\s*(?:async\s+)?for\s+(?<targets>.+?)\s+in\b");
         if (forIn.Success &&
             index >= forIn.Groups["targets"].Index &&
             index < forIn.Groups["targets"].Index + forIn.Groups["targets"].Length)
@@ -629,7 +629,7 @@ internal sealed class SharpThonTypeChecker
 
         var cStyleTarget = Regex.Match(
             line,
-            @"^\\s*for\\s*\\(\\s*(?<target>[A-Za-z_]\\w*)\\s*=");
+            @"^\s*for\s*\(\s*(?<target>[A-Za-z_]\w*)\s*=");
         if (cStyleTarget.Success &&
             index == cStyleTarget.Groups["target"].Index)
         {
@@ -638,7 +638,7 @@ internal sealed class SharpThonTypeChecker
 
         var binding = Regex.Match(
             line,
-            @"^\\s*(?:(?:async\\s+)?with|except|catch)\\b.*?\\bas\\s+(?<target>[A-Za-z_]\\w*)");
+            @"^\s*(?:(?:async\s+)?with|except|catch)\b.*?\bas\s+(?<target>[A-Za-z_]\w*)");
         if (binding.Success &&
             index == binding.Groups["target"].Index)
         {
@@ -646,7 +646,7 @@ internal sealed class SharpThonTypeChecker
         }
 
         var prefix = line[..index];
-        if (Regex.IsMatch(prefix, @"\\bdel\\s*$"))
+        if (Regex.IsMatch(prefix, @"\bdel\s*$"))
             return false;
 
         return IsParameterRead(line, index, match.Length);
