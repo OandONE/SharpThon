@@ -307,6 +307,29 @@ public sealed class LanguageServerTypeCheckingTests
         Assert.Empty(diagnostics);
     }
 
+
+    [Fact]
+    public async Task FunctionReturnType_AllowsNoneInUnion()
+    {
+        var diagnostics = await Analyze(
+            "def maybe() -> int | None:\n" +
+            "    return None\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task FunctionReturnType_RejectsValueOutsideUnion()
+    {
+        var diagnostics = await Analyze(
+            "def maybe() -> int | str:\n" +
+            "    return False\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("int|str", diagnostic.Message);
+    }
+
     private static async Task<Diagnostic[]> Analyze(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

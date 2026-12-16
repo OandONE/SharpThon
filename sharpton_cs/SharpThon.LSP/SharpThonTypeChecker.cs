@@ -82,7 +82,7 @@ internal sealed class SharpThonTypeChecker
             var tail = masked[(close + 1)..lineEnd];
             var returnMatch = Regex.Match(
                 tail,
-                @"^\s*->\s*(?<type>[A-Za-z_]\w*(?:\s*<[^>]+>)?(?:\?)?)");
+                @"^\s*->\s*(?<type>[A-Za-z_]\w*(?:\s*<[^>]+>)?(?:\?)?(?:\s*\|\s*[A-Za-z_]\w*(?:\s*<[^>]+>)?(?:\?)?)*)");
 
             var returnType = returnMatch.Success
                 ? NormalizeType(returnMatch.Groups["type"].Value)
