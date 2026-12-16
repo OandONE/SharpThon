@@ -473,8 +473,6 @@ internal sealed class SharpThonTypeChecker
             var name = token.Value;
             var offset = token.Index;
             var function = FindContainingFunction(offset);
-            if (function is null)
-                continue;
 
             // Names in a function declaration/header are declarations, not references.
             if (functions.Any(item =>
@@ -486,6 +484,16 @@ internal sealed class SharpThonTypeChecker
 
             var position = GetPosition(offset);
             var line = maskedLines[position.Line];
+
+            // Import/using directives introduce names; their module and namespace
+            // components are not ordinary variable references.
+            if (Regex.IsMatch(
+                    line,
+                    @"^\\s*(?:import|from|require|(?:global\\s+)?using)\\b"))
+            {
+                continue;
+            }
+
             var previous = offset - 1;
             while (previous >= 0 && char.IsWhiteSpace(masked[previous]))
                 previous--;
@@ -523,7 +531,9 @@ internal sealed class SharpThonTypeChecker
                 item.Name == name &&
                 item.ScopeStart <= offset &&
                 offset < item.ScopeEnd &&
-                (item.ScopeStart == function.BodyStart || item.DeclarationOffset < offset));
+                (function is null
+                    ? item.DeclarationOffset < offset
+                    : item.ScopeStart == function.BodyStart || item.DeclarationOffset < offset));
             if (alreadyDeclaredInScope || ResolveVariable(name, offset) is not null)
                 continue;
 
@@ -541,8 +551,6 @@ internal sealed class SharpThonTypeChecker
             var name = match.Groups["name"].Value;
             var offset = match.Groups["name"].Index;
             var function = FindContainingFunction(offset);
-            if (function is null)
-                continue;
 
             // A declaration header is not a call site.
             if (functions.Any(item =>
