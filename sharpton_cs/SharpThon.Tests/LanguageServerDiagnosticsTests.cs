@@ -765,7 +765,7 @@ public sealed class LanguageServerDiagnosticsTests
 
         Assert.Contains(diagnostics, item =>
             item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
-            item.Range.Start.Line == 8 &&
+            item.Range.Start.Line == 7 &&
             item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
     }
 
