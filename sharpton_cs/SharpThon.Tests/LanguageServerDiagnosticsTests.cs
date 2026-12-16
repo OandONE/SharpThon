@@ -286,6 +286,33 @@ public sealed class LanguageServerDiagnosticsTests
             item.Message.Contains("not defined", StringComparison.Ordinal));
     }
 
+
+    [Fact]
+    public async Task LoopTarget_IsRecognizedAsAFunctionLocalName()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def total(values: list) -> int:\n" +
+            "    for item in values:\n" +
+            "        Write(item)\n" +
+            "    return 0\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'item' is not defined", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task WithTarget_IsRecognizedAsAFunctionLocalName()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_file(path: str) -> None:\n" +
+            "    with open(path) as stream:\n" +
+            "        Write(stream)\n" +
+            "    return None\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'stream' is not defined", StringComparison.Ordinal));
+    }
+
     private static async Task<Diagnostic[]> AnalyzeSource(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

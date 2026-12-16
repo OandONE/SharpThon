@@ -58,6 +58,7 @@ internal sealed class SharpThonTypeChecker
         maskedLines = masked.Split('\n');
         IndexFunctions();
         IndexVariables();
+        IndexControlFlowVariables();
         IndexKnownIdentifiers();
     }
 
@@ -254,6 +255,101 @@ internal sealed class SharpThonTypeChecker
         return valueStart;
     }
 
+
+
+    private void IndexControlFlowVariables()
+    {
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
+        {
+            var line = maskedLines[lineNumber];
+            var function = FindContainingFunction(offset);
+            if (function is not null)
+            {
+                var loop = Regex.Match(
+                    line,
+                    @"^\s*(?:async\s+)?for\s+(?<targets>\([^)]*\)|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+in\b");
+
+                if (loop.Success)
+                {
+                    AddControlFlowVariables(
+                        loop.Groups["targets"].Value,
+                        offset + loop.Groups["targets"].Index,
+                        function);
+                }
+                else
+                {
+                    var cStyleLoop = Regex.Match(
+                        line,
+                        @"^\s*for\s*\(\s*(?<name>[A-Za-z_]\w*)\s*=");
+
+                    if (cStyleLoop.Success)
+                    {
+                        AddControlFlowVariables(
+                            cStyleLoop.Groups["name"].Value,
+                            offset + cStyleLoop.Groups["name"].Index,
+                            function,
+                            "int");
+                    }
+                    else
+                    {
+                        var contextManager = Regex.Match(
+                            line,
+                            @"^\s*(?:async\s+)?with\b.*?\bas\s+(?<name>[A-Za-z_]\w*)\s*:");
+
+                        var exception = Regex.Match(
+                            line,
+                            @"^\s*(?:except|catch)\b.*?\bas\s+(?<name>[A-Za-z_]\w*)\s*:");
+
+                        var binding = contextManager.Success ? contextManager : exception;
+                        if (binding.Success)
+                        {
+                            AddControlFlowVariables(
+                                binding.Groups["name"].Value,
+                                offset + binding.Groups["name"].Index,
+                                function,
+                                exception.Success ? "Exception" : "dynamic");
+                        }
+                    }
+                }
+            }
+
+            offset += lines[lineNumber].Length + 1;
+        }
+
+        variables.Sort((left, right) =>
+            left.DeclarationOffset.CompareTo(right.DeclarationOffset));
+    }
+
+    private void AddControlFlowVariables(
+        string targetList,
+        int targetOffset,
+        FunctionInfo function,
+        string type = "dynamic")
+    {
+        foreach (Match target in IdentifierToken.Matches(targetList))
+        {
+            var name = target.Value;
+            if (BuiltinNames.Contains(name))
+                continue;
+
+            var declarationOffset = targetOffset + target.Index;
+            if (variables.Any(item =>
+                    item.Name == name && item.DeclarationOffset == declarationOffset))
+                continue;
+
+            // SharpThon currently follows Python's function-local name visibility
+            // for loop/with/exception bindings. The value type remains dynamic
+            // unless the source form provides a reliable type.
+            variables.Add(new VariableInfo(
+                name,
+                type,
+                declarationOffset,
+                function.DeclarationOffset,
+                function.BodyEnd));
+        }
+    }
 
     private void IndexKnownIdentifiers()
     {
