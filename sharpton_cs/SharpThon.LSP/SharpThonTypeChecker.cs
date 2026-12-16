@@ -301,6 +301,26 @@ internal sealed class SharpThonTypeChecker
                     }
                 }
 
+                if (global.Success)
+                {
+                    var searchOffset = global.Groups["names"].Index;
+                    foreach (var name in global.Groups["names"].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        var nameIndex = line.IndexOf(name, searchOffset, StringComparison.Ordinal);
+                        if (nameIndex < 0)
+                            continue;
+                        searchOffset = nameIndex + name.Length;
+
+                        if (function.Parameters.Any(parameter => parameter.Name == name))
+                        {
+                            AddScopeDeclarationDiagnostic(
+                                offset + nameIndex,
+                                name,
+                                $"Parameter '{name}' cannot be declared global.");
+                        }
+                    }
+                }
+
                 if (nonlocal.Success)
                 {
                     var searchOffset = nonlocal.Groups["names"].Index;
