@@ -815,7 +815,7 @@ internal sealed class SharpThonDocumentAnalysis
         return -1;
     }
 
-    private static IReadOnlyList<SharpThonParameter> ParseParameters(string value)
+    private IReadOnlyList<SharpThonParameter> ParseParameters(string value)
     {
         var parameters = new List<SharpThonParameter>();
         foreach (var part in SplitTopLevel(value, ','))
