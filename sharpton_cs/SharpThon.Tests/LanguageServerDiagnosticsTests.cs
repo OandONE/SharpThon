@@ -578,6 +578,46 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task NonlocalAssignment_CanBindOuterParameter()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer(value: int) -> int:\n" +
+            "    def inner() -> int:\n" +
+            "        nonlocal value\n" +
+            "        value = 2\n" +
+            "        return value\n" +
+            "    inner()\n" +
+            "    return value\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'value' is not defined", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("SyntaxError: invalid syntax", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NonlocalAssignment_CanBindGrandparentFunctionVariable()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    value = 1\n" +
+            "    def middle() -> int:\n" +
+            "        def inner() -> int:\n" +
+            "            nonlocal value\n" +
+            "            value = 2\n" +
+            "            return value\n" +
+            "        return inner()\n" +
+            "    return middle()\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'value' is not defined", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("SyntaxError: invalid syntax", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task UnusedLocalVariable_IsMarkedUnnecessary()
     {
         var diagnostics = await AnalyzeSource(
