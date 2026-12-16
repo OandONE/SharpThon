@@ -1394,7 +1394,7 @@ internal sealed class SharpThonTypeChecker
 
     private static bool IsFlowBlockHeader(string code) =>
         Regex.IsMatch(code, @"^(?:async\s+)?(?:for|while|with)\b.+:\s*$") ||
-        Regex.IsMatch(code, @"^(?:try|except(?:\s+.+)?|finally):\s*$") ||
+        Regex.IsMatch(code, @"^(?:try|except(?:\s+.+)?|else|finally):\s*$") ||
         (code.StartsWith("def ", StringComparison.Ordinal) && code.EndsWith(':')) ||
         (code.StartsWith("class ", StringComparison.Ordinal) && code.EndsWith(':')) ||
         (code.StartsWith("interface ", StringComparison.Ordinal) && code.EndsWith(':'));
