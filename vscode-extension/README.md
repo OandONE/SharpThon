@@ -34,7 +34,7 @@ The current checker reports common, confidently detectable issues:
 - Unknown, duplicated, missing, and excess function arguments.
 - Assignability against simple union types such as `int | str` and `int | None`.
 - Missing or extra required function arguments.
-- Assigning an incompatible initializer to an explicitly typed variable.
+- Assigning an incompatible initializer or later reassignment to a typed or inferred variable.
 - Using a default parameter value that conflicts with its annotation.
 - Returning a value that conflicts with the declared return type.
 
