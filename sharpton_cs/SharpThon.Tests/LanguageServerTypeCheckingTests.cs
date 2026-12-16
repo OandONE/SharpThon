@@ -267,6 +267,44 @@ public sealed class LanguageServerTypeCheckingTests
         Assert.Empty(diagnostics);
     }
 
+
+    [Fact]
+    public async Task ArithmeticExpression_InfersNumericResultType()
+    {
+        var diagnostics = await Analyze(
+            "def consume(value: str) -> None:\n" +
+            "    return None\n" +
+            "result = 1 + 2 * 3\n" +
+            "consume(result)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("int", diagnostic.Message);
+        Assert.Contains("str", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task ComparisonExpression_InfersBooleanType()
+    {
+        var diagnostics = await Analyze(
+            "def consume(value: bool) -> None:\n" +
+            "    return None\n" +
+            "consume(1 < 2)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task StringConcatenation_InfersStringType()
+    {
+        var diagnostics = await Analyze(
+            "def consume(value: str) -> None:\n" +
+            "    return None\n" +
+            "message = \"hello\" + \" world\"\n" +
+            "consume(message)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<Diagnostic[]> Analyze(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

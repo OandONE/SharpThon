@@ -535,13 +535,114 @@ internal sealed class SharpThonTypeChecker
             value.Contains(">=", StringComparison.Ordinal) ||
             value.Contains("&&", StringComparison.Ordinal) ||
             value.Contains("||", StringComparison.Ordinal) ||
-            value.StartsWith("not ", StringComparison.Ordinal))
+            value.StartsWith("not ", StringComparison.Ordinal) ||
+            Regex.IsMatch(value, @"\\b(?:and|or|is|in)\\b") ||
+            Regex.IsMatch(value, @"(?<![<>=!])<(?![=])|(?<![<>=!])>(?![=])"))
             return "bool";
 
-        if (value.Contains('+') && (value.Contains('"') || value.Contains('\'')))
-            return "str";
+        var binaryType = InferArithmeticExpressionType(value, offset);
+        if (binaryType is not null)
+            return binaryType;
 
         return "unknown";
+    }
+
+
+    private string? InferArithmeticExpressionType(string expression, int offset)
+    {
+        var clean = MaskCommentsAndStrings(expression);
+        var round = 0;
+        var square = 0;
+        var curly = 0;
+        var split = -1;
+        var operation = '\0';
+
+        // Split on the lowest-precedence arithmetic operator first.
+        for (var index = clean.Length - 1; index >= 0; index--)
+        {
+            var current = clean[index];
+
+            if (current == ')') { round++; continue; }
+            if (current == '(') { round = Math.Max(0, round - 1); continue; }
+            if (current == ']') { square++; continue; }
+            if (current == '[') { square = Math.Max(0, square - 1); continue; }
+            if (current == '}') { curly++; continue; }
+            if (current == '{') { curly = Math.Max(0, curly - 1); continue; }
+            if (round + square + curly != 0)
+                continue;
+
+            if (current is '+' or '-')
+            {
+                if (index == 0 || clean[index - 1] is '(' or '[' or '{' or ',' or ':' or '+' or '-' or '*' or '/' or '%')
+                    continue;
+
+                split = index;
+                operation = current;
+                break;
+            }
+        }
+
+        if (split < 0)
+        {
+            round = square = curly = 0;
+            for (var index = clean.Length - 1; index >= 0; index--)
+            {
+                var current = clean[index];
+
+                if (current == ')') { round++; continue; }
+                if (current == '(') { round = Math.Max(0, round - 1); continue; }
+                if (current == ']') { square++; continue; }
+                if (current == '[') { square = Math.Max(0, square - 1); continue; }
+                if (current == '{') { curly++; continue; }
+                if (current == '}') { curly = Math.Max(0, curly - 1); continue; }
+                if (round + square + curly != 0)
+                    continue;
+
+                if (current is '*' or '/' or '%')
+                {
+                    split = index;
+                    operation = current;
+                    break;
+                }
+            }
+        }
+
+        if (split <= 0 || split >= expression.Length - 1)
+            return null;
+
+        var left = expression[..split].Trim();
+        var right = expression[(split + 1)..].Trim();
+        if (left.Length == 0 || right.Length == 0)
+            return null;
+
+        var leftOffset = offset + expression.IndexOf(left, StringComparison.Ordinal);
+        var rightOffset = offset + expression.LastIndexOf(right, StringComparison.Ordinal);
+        var leftType = InferExpressionType(left, leftOffset);
+        var rightType = InferExpressionType(right, rightOffset);
+
+        if (operation == '+' && (leftType == "str" || rightType == "str"))
+            return "str";
+
+        if (!IsNumericType(leftType) || !IsNumericType(rightType))
+            return null;
+
+        return PromoteNumericTypes(leftType, rightType);
+    }
+
+    private static bool IsNumericType(string type) =>
+        type is "int" or "long" or "float" or "double" or "decimal";
+
+    private static string PromoteNumericTypes(string left, string right)
+    {
+        if (left == "double" || right == "double")
+            return "double";
+        if (left == "float" || right == "float")
+            return "float";
+        if (left == "decimal" || right == "decimal")
+            return "decimal";
+        if (left == "long" || right == "long")
+            return "long";
+        return "int";
     }
 
     private VariableInfo? ResolveVariable(string name, int offset) =>
