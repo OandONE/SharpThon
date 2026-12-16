@@ -635,7 +635,7 @@ internal sealed class SharpThonTypeChecker
 
     private FunctionInfo? FindContainingFunction(int offset) =>
         functions
-            .Where(function => function.BodyStart <= offset && offset <= function.BodyEnd)
+            .Where(function => function.BodyStart <= offset && offset < function.BodyEnd)
             .OrderBy(function => function.BodyEnd - function.BodyStart)
             .FirstOrDefault();
 
