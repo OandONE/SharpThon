@@ -1094,7 +1094,7 @@ internal sealed class SharpThonTypeChecker
                 continue;
             }
 
-            if (Regex.IsMatch(line.Code, @"^try\\s*:\\s*$"))
+            if (Regex.IsMatch(line.Code, @"^try\s*:\s*$"))
             {
                 var tryFlow = AnalyzeDefiniteTryChain(
                     bodyLines,
