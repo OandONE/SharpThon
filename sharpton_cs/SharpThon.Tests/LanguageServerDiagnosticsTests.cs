@@ -638,6 +638,16 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task NonlocalAtModuleScope_IsReported()
+    {
+        var diagnostics = await AnalyzeSource("nonlocal value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Nonlocal 'value' is not allowed at module scope", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public async Task GlobalParameterDeclaration_IsReported()
     {
         var diagnostics = await AnalyzeSource(
