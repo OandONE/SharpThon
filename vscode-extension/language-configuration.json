@@ -114,6 +114,13 @@
       }
     },
     {
+      "beforeText": "^\\s*$",
+      "previousLineText": "^\\s*$",
+      "action": {
+        "indentAction": "None"
+      }
+    },
+    {
       "beforeText": "^\\s*(?:def\\s+[^\\n]*\\(|class\\s+[^:{]+\\{|interface\\s+[^:{]+\\{)\\s*$",
       "action": {
         "indentAction": "Indent"
