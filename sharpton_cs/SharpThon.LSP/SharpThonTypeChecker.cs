@@ -1174,7 +1174,11 @@ internal sealed class SharpThonTypeChecker
             // in one arm are not assumed to be present in every other arm yet.
             if (IsFlowBlockHeader(line.Code))
             {
+                AnalyzeUnboundReadsOnLine(line.LineNumber, function, localNames, assigned);
+                var childAssigned = new HashSet<string>(assigned, StringComparer.Ordinal);
+                AddExceptionTarget(line.Code, childAssigned, localNames);
                 index++;
+
                 if (index < bodyLines.Count && bodyLines[index].Indent > line.Indent)
                 {
                     var childIndent = bodyLines[index].Indent;
@@ -1184,7 +1188,7 @@ internal sealed class SharpThonTypeChecker
                         childIndent,
                         function,
                         localNames,
-                        assigned,
+                        childAssigned,
                         withinLoop);
                 }
                 continue;
@@ -1368,6 +1372,19 @@ internal sealed class SharpThonTypeChecker
 
         if (cStyleLoop.Success && localNames.Contains(cStyleLoop.Groups["target"].Value))
             assigned.Add(cStyleLoop.Groups["target"].Value);
+    }
+
+    private static void AddExceptionTarget(
+        string code,
+        HashSet<string> assigned,
+        HashSet<string> localNames)
+    {
+        var binding = Regex.Match(
+            code,
+            @"^(?:except|catch)\b.*?\bas\s+(?<target>[A-Za-z_]\w*)\s*:");
+
+        if (binding.Success && localNames.Contains(binding.Groups["target"].Value))
+            assigned.Add(binding.Groups["target"].Value);
     }
 
     private static void AddWithTarget(
