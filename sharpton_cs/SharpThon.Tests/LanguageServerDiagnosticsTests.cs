@@ -499,6 +499,73 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task LocalVariableReadBeforeAssignment_IsReported()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value() -> int:\n" +
+            "    Write(value)\n" +
+            "    value = 2\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message == "Local variable 'value' is accessed before assignment." &&
+            item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public async Task LaterLocalAssignment_ShadowsModuleVariableBeforeAssignment()
+    {
+        var diagnostics = await AnalyzeSource(
+            "value = 10\n" +
+            "def read_value() -> int:\n" +
+            "    Write(value)\n" +
+            "    value = 2\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message == "Local variable 'value' is accessed before assignment.");
+    }
+
+    [Fact]
+    public async Task ParameterReadBeforeReassignment_IsValid()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value(value: int) -> int:\n" +
+            "    Write(value)\n" +
+            "    value = 2\n" +
+            "    return value\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("accessed before assignment", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NestedClosure_CanReadOuterLocalDeclaredLater()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    def inner() -> int:\n" +
+            "        return value\n" +
+            "    value = 2\n" +
+            "    return inner()\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("accessed before assignment", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SelfReferencingFirstAssignment_IsReportedAsUnbound()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def increment() -> int:\n" +
+            "    value = value + 1\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Local variable 'value' is accessed before assignment", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task UndefinedVariable_IsReportedInsideFunction()
     {
         var diagnostics = await AnalyzeSource(
