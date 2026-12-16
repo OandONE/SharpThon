@@ -638,13 +638,22 @@ internal sealed class SharpThonTypeChecker
         return false;
     }
 
+    private FunctionInfo? FindOwningFunction(VariableInfo variable) =>
+        functions
+            .Where(function =>
+                function.BodyEnd == variable.ScopeEnd &&
+                (function.BodyStart == variable.ScopeStart ||
+                 function.DeclarationOffset == variable.ScopeStart))
+            .OrderBy(function => function.BodyEnd - function.BodyStart)
+            .FirstOrDefault();
+
     private void CheckUnusedVariables()
     {
         var processed = new HashSet<(int ScopeOffset, string Name)>();
 
         foreach (var variable in variables.OrderBy(item => item.DeclarationOffset))
         {
-            var function = FindContainingFunction(variable.DeclarationOffset);
+            var function = FindOwningFunction(variable);
             if (function is not null &&
                 function.Parameters.Any(parameter => parameter.Name == variable.Name))
             {
@@ -694,7 +703,7 @@ internal sealed class SharpThonTypeChecker
             if (resolved is null)
                 continue;
 
-            var owner = FindContainingFunction(resolved.DeclarationOffset);
+            var owner = FindOwningFunction(resolved);
             if (owner?.DeclarationOffset == function?.DeclarationOffset)
                 return true;
         }
