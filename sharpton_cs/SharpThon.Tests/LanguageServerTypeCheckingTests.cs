@@ -371,12 +371,14 @@ public sealed class LanguageServerTypeCheckingTests
 
 
     [Fact]
-    public async Task UnionReturnValue_IsAssignableToTheSameUnion()
+    public async Task UnionReturnValue_IsAssignableToMatchingUnionParameter()
     {
         var diagnostics = await Analyze(
-            "def choose() -> int | str:\n" +
-            "    return \"text\"\n" +
-            "value: int | str = choose()\n");
+            "def maybe() -> int | None:\n" +
+            "    return None\n" +
+            "def accept(value: int | None) -> None:\n" +
+            "    return None\n" +
+            "accept(maybe())\n");
 
         Assert.Empty(diagnostics);
     }
