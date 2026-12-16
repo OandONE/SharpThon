@@ -566,6 +566,50 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task LocalAssignedInOnlyOneIfBranch_IsPossiblyUnboundAfterIf()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value(flag: bool) -> int:\n" +
+            "    if flag:\n" +
+            "        value = 1\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message == "Local variable 'value' is accessed before assignment." &&
+            item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public async Task LocalAssignedInBothIfBranches_IsDefinitelyAssignedAfterIf()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value(flag: bool) -> int:\n" +
+            "    if flag:\n" +
+            "        value = 1\n" +
+            "    else:\n" +
+            "        value = 2\n" +
+            "    return value\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("accessed before assignment", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReturningBranch_DoesNotMakeOtherBranchVariableUnbound()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value(flag: bool) -> int:\n" +
+            "    if not flag:\n" +
+            "        return 0\n" +
+            "    else:\n" +
+            "        value = 2\n" +
+            "    return value\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("accessed before assignment", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task UndefinedVariable_IsReportedInsideFunction()
     {
         var diagnostics = await AnalyzeSource(
