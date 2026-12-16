@@ -618,6 +618,42 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task NonlocalBinding_CanBeDeclaredAfterNestedFunction()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    def inner() -> int:\n" +
+            "        nonlocal value\n" +
+            "        value = 2\n" +
+            "        return value\n" +
+            "    value = 1\n" +
+            "    return inner()\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'value' is not defined", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("No binding for nonlocal 'value'", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NonlocalWithoutEnclosingBinding_IsReported()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    def inner() -> int:\n" +
+            "        nonlocal missing\n" +
+            "        missing = 1\n" +
+            "        return missing\n" +
+            "    return inner()\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("No binding for nonlocal 'missing'", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public async Task UnusedLocalVariable_IsMarkedUnnecessary()
     {
         var diagnostics = await AnalyzeSource(
