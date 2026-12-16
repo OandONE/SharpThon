@@ -1105,6 +1105,37 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task LocalAssignedInTryAndExcept_IsDefinitelyAssignedAfterTry()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value() -> int:\n" +
+            "    try:\n" +
+            "        value = 1\n" +
+            "    except Exception:\n" +
+            "        value = 2\n" +
+            "    return value\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("accessed before assignment", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LocalAssignedOnlyInTry_IsPossiblyUnboundAfterTry()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value() -> int:\n" +
+            "    try:\n" +
+            "        value = 1\n" +
+            "    except Exception:\n" +
+            "        pass\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message == "Local variable 'value' is accessed before assignment." &&
+            item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public async Task ExceptionAlias_IsAssignedInsideExceptHandler()
     {
         var diagnostics = await AnalyzeSource(
