@@ -71,6 +71,7 @@ internal sealed class SharpThonTypeChecker
         CheckReturnStatements();
         CheckUndefinedNames();
         CheckUnusedParameters();
+        CheckUnusedVariables();
         CheckUnreachableCode();
 
         return diagnostics
@@ -537,7 +538,8 @@ internal sealed class SharpThonTypeChecker
             // Only reachable reads count as uses. A reference after an
             // unconditional return must not keep an otherwise unused
             // parameter from receiving the unnecessary-code hint.
-            if (usage.Matches(line).Cast<Match>().Any(match => IsParameterRead(line, match)))
+            if (usage.Matches(line).Cast<Match>()
+                .Any(match => IsParameterRead(line, match.Index, match.Length)))
                 return true;
 
             if (Regex.IsMatch(line, @"^\s*return\b"))
@@ -547,9 +549,112 @@ internal sealed class SharpThonTypeChecker
         return false;
     }
 
-    private static bool IsParameterRead(string line, Match match)
+    private void CheckUnusedVariables()
     {
-        var previous = match.Index - 1;
+        var processed = new HashSet<(int FunctionOffset, string Name)>();
+
+        foreach (var variable in variables.OrderBy(item => item.DeclarationOffset))
+        {
+            var function = FindContainingFunction(variable.DeclarationOffset);
+            if (function is null ||
+                function.Parameters.Any(parameter => parameter.Name == variable.Name))
+            {
+                continue;
+            }
+
+            if (!processed.Add((function.DeclarationOffset, variable.Name)))
+                continue;
+
+            if (IsVariableUsedInFunction(function, variable.Name))
+                continue;
+
+            AddUnnecessaryDiagnostic(
+                variable.DeclarationOffset,
+                variable.Name.Length,
+                $"Variable '{variable.Name}' is never used.");
+        }
+    }
+
+    private bool IsVariableUsedInFunction(FunctionInfo function, string variableName)
+    {
+        foreach (Match match in IdentifierToken.Matches(masked, function.BodyStart))
+        {
+            if (match.Index >= function.BodyEnd)
+                break;
+
+            if (!string.Equals(match.Value, variableName, StringComparison.Ordinal))
+                continue;
+
+            // Names in any function header are declarations, not reads.
+            if (functions.Any(item =>
+                    match.Index >= item.DeclarationOffset && match.Index < item.BodyStart))
+            {
+                continue;
+            }
+
+            if (!IsVariableReadAt(match))
+                continue;
+
+            // Respect nested-function shadowing while allowing closure captures.
+            var resolved = ResolveVariable(variableName, match.Index);
+            if (resolved is null)
+                continue;
+
+            var owner = FindContainingFunction(resolved.DeclarationOffset);
+            if (owner?.DeclarationOffset == function.DeclarationOffset)
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool IsVariableReadAt(Match match)
+    {
+        var position = GetPosition(match.Index);
+        var line = maskedLines[position.Line];
+        var index = position.Character;
+
+        if (Regex.IsMatch(line, @"^\\s*(?:global|nonlocal)\\b"))
+            return false;
+
+        var forIn = Regex.Match(
+            line,
+            @"^\\s*(?:async\\s+)?for\\s+(?<targets>.+?)\\s+in\\b");
+        if (forIn.Success &&
+            index >= forIn.Groups["targets"].Index &&
+            index < forIn.Groups["targets"].Index + forIn.Groups["targets"].Length)
+        {
+            return false;
+        }
+
+        var cStyleTarget = Regex.Match(
+            line,
+            @"^\\s*for\\s*\\(\\s*(?<target>[A-Za-z_]\\w*)\\s*=");
+        if (cStyleTarget.Success &&
+            index == cStyleTarget.Groups["target"].Index)
+        {
+            return false;
+        }
+
+        var binding = Regex.Match(
+            line,
+            @"^\\s*(?:(?:async\\s+)?with|except|catch)\\b.*?\\bas\\s+(?<target>[A-Za-z_]\\w*)");
+        if (binding.Success &&
+            index == binding.Groups["target"].Index)
+        {
+            return false;
+        }
+
+        var prefix = line[..index];
+        if (Regex.IsMatch(prefix, @"\\bdel\\s*$"))
+            return false;
+
+        return IsParameterRead(line, index, match.Length);
+    }
+
+    private static bool IsParameterRead(string line, int index, int length)
+    {
+        var previous = index - 1;
         while (previous >= 0 && char.IsWhiteSpace(line[previous]))
             previous--;
 
@@ -557,7 +662,7 @@ internal sealed class SharpThonTypeChecker
         if (previous >= 0 && line[previous] == '.')
             return false;
 
-        var next = match.Index + match.Length;
+        var next = index + length;
         while (next < line.Length && char.IsWhiteSpace(line[next]))
             next++;
 
