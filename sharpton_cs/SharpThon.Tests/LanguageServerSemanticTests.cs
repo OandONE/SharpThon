@@ -606,7 +606,7 @@ public sealed class LanguageServerSemanticTests
             var actions = await server.TextDocumentCodeActionAsync(new CodeActionParams
             {
                 TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
-                Range = new Range
+                Range = new Microsoft.VisualStudio.LanguageServer.Protocol.Range
                 {
                     Start = new Position { Line = 2, Character = 0 },
                     End = new Position { Line = 2, Character = "result = get_number()".Length }
@@ -658,7 +658,7 @@ public sealed class LanguageServerSemanticTests
             var actions = await server.TextDocumentCodeActionAsync(new CodeActionParams
             {
                 TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
-                Range = new Range
+                Range = new Microsoft.VisualStudio.LanguageServer.Protocol.Range
                 {
                     Start = new Position { Line = 1, Character = 0 },
                     End = new Position { Line = 1, Character = "result = Console.ReadLine()".Length }
@@ -685,7 +685,7 @@ public sealed class LanguageServerSemanticTests
             var actions = await server.TextDocumentCodeActionAsync(new CodeActionParams
             {
                 TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
-                Range = new Range
+                Range = new Microsoft.VisualStudio.LanguageServer.Protocol.Range
                 {
                     Start = new Position { Line = 1, Character = 0 },
                     End = new Position { Line = 1, Character = "cwd = os.getcwd()".Length }
