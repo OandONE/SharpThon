@@ -547,7 +547,7 @@ internal sealed class SharpThonTypeChecker
             if (usage.IsMatch(line))
                 return true;
 
-            if (Regex.IsMatch(line, @"^\\s*return\\b"))
+            if (Regex.IsMatch(line, @"^\s*return\b"))
                 returnIndent = indent;
         }
 
