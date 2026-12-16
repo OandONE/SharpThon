@@ -786,6 +786,34 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task ReturnInsideForLoop_DoesNotTerminateTheFunctionFlow()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def first(values: list) -> int:\n" +
+            "    for item in values:\n" +
+            "        return item\n" +
+            "    return 0\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Range.Start.Line == 3);
+    }
+
+    [Fact]
+    public async Task ReturnInsideWhileLoop_DoesNotTerminateTheFunctionFlow()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def first(condition: bool) -> int:\n" +
+            "    while condition:\n" +
+            "        return 1\n" +
+            "    return 0\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Range.Start.Line == 3);
+    }
+
+    [Fact]
     public async Task StatementAfterReturn_IsMarkedUnnecessary()
     {
         var diagnostics = await AnalyzeSource(
