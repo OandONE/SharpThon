@@ -751,6 +751,40 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task IfElseBranchesBothReturn_MarksFollowingCodeUnreachable()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def choose(value: int) -> int:\n" +
+            "    if value == 0:\n" +
+            "        return 10\n" +
+            "    elif value == 1:\n" +
+            "        return 20\n" +
+            "    else:\n" +
+            "        return 30\n" +
+            "    return 40\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Range.Start.Line == 8 &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+    }
+
+    [Fact]
+    public async Task IfWithoutElse_DoesNotMarkFollowingCodeUnreachable()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def choose(value: int) -> int:\n" +
+            "    if value == 0:\n" +
+            "        return 10\n" +
+            "    result = 20\n" +
+            "    return result\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Range.Start.Line == 3);
+    }
+
+    [Fact]
     public async Task StatementAfterReturn_IsMarkedUnnecessary()
     {
         var diagnostics = await AnalyzeSource(
