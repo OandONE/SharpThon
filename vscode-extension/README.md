@@ -32,6 +32,10 @@ SharpThon language support for Visual Studio Code. The extension activates for
 - Document Outline / symbol list.
 - Workspace symbol search across currently open SharpThon documents.
 - Live parser diagnostics and conservative static type diagnostics.
+- A Code Action to add an inferred type annotation when an initializer's return
+  type is known. Place the cursor on the assignment and invoke **Quick Fix /
+  Refactor** with `Ctrl+.`; for example, `result = Console.ReadLine()` can offer
+  `result: str = Console.ReadLine()`.
 
 ### Static type diagnostics
 
@@ -57,7 +61,11 @@ The checker is deliberately conservative. Expressions whose types cannot be
 resolved are treated as unknown instead of being reported as errors. This is
 not yet a complete Pyright/Pylance-equivalent type checker. Cross-file symbol
 resolution, flow-sensitive inference, full class/member typing, generic
-constraints, and import-aware workspace indexing are still in development.
+constraints, and workspace-wide import indexing are still in development.
+
+.NET metadata completion indexes public types in the runtime assemblies and
+managed assemblies copied beside the language server. It does not yet resolve
+every arbitrary project/package reference from a user's separate .NET project.
 
 ## Requirements
 

@@ -90,7 +90,7 @@ internal sealed class SharpThonDocumentAnalysis
         var beforeCursor = source[lineStart..offset];
         var items = new Dictionary<string, CompletionItem>(StringComparer.Ordinal);
 
-        void Add(string name, CompletionItemKind kind, string detail)
+        void Add(string name, CompletionItemKind kind, string detail, string? insertText = null)
         {
             if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 items.TryAdd(name, new CompletionItem
@@ -98,32 +98,60 @@ internal sealed class SharpThonDocumentAnalysis
                     Label = name,
                     Kind = kind,
                     Detail = detail,
+                    InsertText = insertText ?? name,
                     SortText = name
                 });
         }
 
-        // Import context: only suggest actual sibling .spy modules/packages.
-        if (Regex.IsMatch(beforeCursor, @"^\s*(?:import|from)\s+[A-Za-z0-9_.]*$"))
+        // require accepts a comma-separated list and optional aliases.
+        if (TryGetRequireCompletionContext(beforeCursor, out var requiredNames, out var aliasPosition))
         {
-            foreach (var module in GetSiblingModules())
-                Add(module, CompletionItemKind.Module, "SharpThon module");
+            if (!aliasPosition)
+            {
+                foreach (var library in SharpThonLibraries.Order)
+                {
+                    if (!requiredNames.Contains(library, StringComparer.OrdinalIgnoreCase))
+                        Add(library, CompletionItemKind.Module, "Built-in SharpThon compatibility library");
+                }
+            }
+
             return OrderCompletions(items);
         }
 
-        // require is restricted to the built-in compatibility libraries.
-        if (Regex.IsMatch(beforeCursor, @"^\s*require\s+[A-Za-z_]*$"))
+        // from module import name completion is based on the module's actual exports.
+        var fromImport = Regex.Match(
+            beforeCursor,
+            @"^\s*from\s+(?<module>""[^""]+""|'[^']+'|[A-Za-z0-9_./\\-]+)\s+import\s+(?<names>.*)$");
+        if (fromImport.Success)
         {
-            foreach (var library in SharpThonLibraries.Order)
-                Add(library, CompletionItemKind.Module, "Built-in SharpThon library");
+            foreach (var exported in GetModuleExports(fromImport.Groups["module"].Value))
+                Add(exported.Name, exported.Kind, exported.Detail);
             return OrderCompletions(items);
         }
 
-        if (Regex.IsMatch(beforeCursor, @"^\s*using\s+[A-Za-z0-9_.]*$"))
+        // import/from module path completion is file-system aware.
+        var importContext = Regex.Match(
+            beforeCursor,
+            @"^\s*(?:import|from)\s+(?<items>.*)$");
+        if (importContext.Success)
         {
-            foreach (var name in GetUsingNamespaces(beforeCursor))
-                Add(name, CompletionItemKind.Module, ".NET namespace");
+            var partial = importContext.Groups["items"].Value;
+            var lastComma = partial.LastIndexOf(',');
+            if (lastComma >= 0)
+                partial = partial[(lastComma + 1)..];
+
+            partial = partial.Trim();
+            if (partial.Contains(" as ", StringComparison.Ordinal))
+                return Array.Empty<CompletionItem>();
+
+            foreach (var candidate in GetImportCandidates(partial))
+                Add(candidate, CompletionItemKind.Module, "Local SharpThon module/package");
             return OrderCompletions(items);
         }
+
+        // Resolve real .NET namespaces and types for using, aliases and using static.
+        if (TryGetUsingCompletions(beforeCursor, prefix, Add))
+            return OrderCompletions(items);
 
         var memberAccess = Regex.Match(
             beforeCursor,
@@ -133,29 +161,54 @@ internal sealed class SharpThonDocumentAnalysis
             var receiver = memberAccess.Groups["receiver"].Value;
             var memberPrefix = memberAccess.Groups["member"].Value;
             var library = ResolveRequiredLibrary(receiver);
+
             if (library is not null)
             {
-                foreach (var member in GetLibraryMembers(library, receiver))
-                    if (member.StartsWith(memberPrefix, StringComparison.OrdinalIgnoreCase))
-                        items.TryAdd(member, new CompletionItem
-                        {
-                            Label = member,
-                            Kind = CompletionItemKind.Method,
-                            Detail = $"Member of required '{library}' library",
-                            SortText = member
-                        });
+                foreach (var item in GetLibraryCompletions(library, receiver))
+                {
+                    if (item.Label.StartsWith(memberPrefix, StringComparison.OrdinalIgnoreCase))
+                        items.TryAdd(item.Label, item);
+                }
             }
             else
             {
-                foreach (var name in GetNamespaceChildren(receiver))
-                    if (name.StartsWith(memberPrefix, StringComparison.OrdinalIgnoreCase))
-                        items.TryAdd(name, new CompletionItem
+                var dotNetType = ResolveDotNetType(receiver);
+                if (dotNetType is not null)
+                {
+                    foreach (var member in DotNetMetadataIndex.GetMembers(dotNetType))
+                    {
+                        if (!member.Name.StartsWith(memberPrefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        var kind = member.IsMethod
+                            ? CompletionItemKind.Method
+                            : CompletionItemKind.Property;
+                        items.TryAdd(member.Name, new CompletionItem
                         {
-                            Label = name,
-                            Kind = CompletionItemKind.Module,
-                            Detail = ".NET namespace",
-                            SortText = name
+                            Label = member.Name,
+                            Kind = kind,
+                            Detail = member.Signature,
+                            InsertText = member.IsMethod ? member.Name + "()" : member.Name,
+                            SortText = member.Name
                         });
+                    }
+                }
+                else
+                {
+                    foreach (var child in DotNetMetadataIndex.GetChildren(receiver))
+                    {
+                        if (!child.Name.StartsWith(memberPrefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        items.TryAdd(child.Name, new CompletionItem
+                        {
+                            Label = child.Name,
+                            Kind = child.IsNamespace ? CompletionItemKind.Module : CompletionItemKind.Class,
+                            Detail = child.Detail,
+                            SortText = child.Name
+                        });
+                    }
+                }
             }
 
             return OrderCompletions(items);
@@ -177,7 +230,7 @@ internal sealed class SharpThonDocumentAnalysis
                 Add(keyword, CompletionItemKind.Keyword, "SharpThon keyword");
 
             foreach (var builtin in Builtins)
-                Add(builtin.Key, CompletionItemKind.Function, builtin.Value.Signature);
+                Add(builtin.Key, CompletionItemKind.Function, builtin.Value.Signature, builtin.Key + "()");
 
             foreach (var symbol in symbols)
             {
@@ -188,7 +241,23 @@ internal sealed class SharpThonDocumentAnalysis
                     SharpThonSymbolKind.Interface => CompletionItemKind.Interface,
                     _ => CompletionItemKind.Variable
                 };
-                Add(symbol.Name, kind, symbol.Signature);
+                Add(symbol.Name, kind, symbol.Signature,
+                    symbol.Kind == SharpThonSymbolKind.Function ? symbol.Name + "()" : symbol.Name);
+            }
+
+            // using static imports place the type's public static members in scope.
+            foreach (var typeName in GetUsingStaticTypeNames())
+            {
+                var type = DotNetMetadataIndex.ResolveType(typeName, GetImportedNamespaces());
+                if (type is null)
+                    continue;
+
+                foreach (var member in DotNetMetadataIndex.GetMembers(type, staticOnly: true))
+                {
+                    var kind = member.IsMethod ? CompletionItemKind.Method : CompletionItemKind.Property;
+                    Add(member.Name, kind, member.Signature,
+                        member.IsMethod ? member.Name + "()" : member.Name);
+                }
             }
         }
 
@@ -197,6 +266,390 @@ internal sealed class SharpThonDocumentAnalysis
             items[annotation.Label] = annotation;
 
         return OrderCompletions(items);
+    }
+
+    private bool TryGetRequireCompletionContext(
+        string beforeCursor,
+        out HashSet<string> requiredNames,
+        out bool aliasPosition)
+    {
+        requiredNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        aliasPosition = false;
+
+        var match = Regex.Match(beforeCursor, @"^\s*require\s+(?<items>.*)$");
+        if (!match.Success)
+            return false;
+
+        var items = match.Groups["items"].Value.Split(',');
+        var current = items[^1].Trim();
+        aliasPosition = Regex.IsMatch(current, @"\bas(?:\s+[A-Za-z_]\w*)?$");
+
+        foreach (var item in items.Take(items.Length - 1))
+        {
+            var parsed = Regex.Match(
+                item.Trim(),
+                @"^(?<name>[A-Za-z_]\w*)(?:\s+as\s+[A-Za-z_]\w*)?$");
+            if (parsed.Success)
+                requiredNames.Add(parsed.Groups["name"].Value);
+        }
+
+        return true;
+    }
+
+    private bool TryGetUsingCompletions(
+        string beforeCursor,
+        string prefix,
+        Action<string, CompletionItemKind, string, string?> add)
+    {
+        var match = Regex.Match(
+            beforeCursor,
+            @"^\s*(?:global\s+)?using\s+(?<static>static\s+)?(?:(?<alias>[A-Za-z_]\w*)\s*=\s*)?(?<target>[A-Za-z0-9_.]*)$");
+        if (!match.Success)
+            return false;
+
+        var target = match.Groups["target"].Value;
+        var isStatic = match.Groups["static"].Success;
+        var dot = target.LastIndexOf('.');
+        var parent = dot < 0 ? string.Empty : target[..dot];
+        var candidatePrefix = dot < 0 ? target : target[(dot + 1)..];
+
+        foreach (var child in DotNetMetadataIndex.GetChildren(
+                     parent,
+                     namespaces: !isStatic,
+                     types: true))
+        {
+            if (!child.Name.StartsWith(candidatePrefix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            add(
+                child.Name,
+                child.IsNamespace ? CompletionItemKind.Module : CompletionItemKind.Class,
+                child.Detail,
+                child.Name);
+        }
+
+        return true;
+    }
+
+    private IEnumerable<string> GetImportCandidates(string partial)
+    {
+        if (!uri.IsFile)
+            return Array.Empty<string>();
+
+        try
+        {
+            var currentDirectory = Path.GetDirectoryName(uri.LocalPath);
+            if (string.IsNullOrEmpty(currentDirectory) || !Directory.Exists(currentDirectory))
+                return Array.Empty<string>();
+
+            var raw = partial.Trim().Trim('"', '\'').Replace('\\', '/');
+            var separator = raw.Contains('/') ? '/' : '.';
+            var separatorIndex = raw.LastIndexOfAny(new[] { '/', '.' });
+            var parent = separatorIndex >= 0 ? raw[..separatorIndex] : string.Empty;
+            var leaf = separatorIndex >= 0 ? raw[(separatorIndex + 1)..] : raw;
+            var relativeDirectory = parent.Replace('.', Path.DirectorySeparatorChar)
+                .Replace('/', Path.DirectorySeparatorChar);
+            var targetDirectory = Path.GetFullPath(
+                Path.Combine(currentDirectory, relativeDirectory));
+
+            if (!Directory.Exists(targetDirectory))
+                return Array.Empty<string>();
+
+            var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in Directory.EnumerateFiles(targetDirectory, "*.spy"))
+            {
+                if (Path.GetFullPath(file).Equals(
+                        Path.GetFullPath(uri.LocalPath),
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (!name.StartsWith(leaf, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                candidates.Add(parent.Length == 0 ? name : parent + separator + name);
+            }
+
+            foreach (var directory in Directory.EnumerateDirectories(targetDirectory))
+            {
+                if (!File.Exists(Path.Combine(directory, "index.spy")))
+                    continue;
+
+                var name = Path.GetFileName(directory);
+                if (!name.StartsWith(leaf, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                candidates.Add(parent.Length == 0 ? name : parent + separator + name);
+            }
+
+            return candidates.OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private string? ResolveModuleFile(string moduleName)
+    {
+        if (!uri.IsFile)
+            return null;
+
+        try
+        {
+            var currentDirectory = Path.GetDirectoryName(uri.LocalPath);
+            if (string.IsNullOrEmpty(currentDirectory))
+                return null;
+
+            var normalized = moduleName.Trim().Trim('"', '\'').Replace('\\', '/');
+            var relative = normalized.Contains('/')
+                ? normalized
+                : normalized.Replace('.', '/');
+            relative = relative.Replace('/', Path.DirectorySeparatorChar);
+            var candidate = Path.GetFullPath(Path.Combine(currentDirectory, relative));
+
+            if (File.Exists(candidate))
+                return candidate;
+            if (File.Exists(candidate + ".spy"))
+                return candidate + ".spy";
+            if (Directory.Exists(candidate) && File.Exists(Path.Combine(candidate, "index.spy")))
+                return Path.Combine(candidate, "index.spy");
+
+            return null;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private IEnumerable<(string Name, CompletionItemKind Kind, string Detail)> GetModuleExports(
+        string moduleName)
+    {
+        var moduleFile = ResolveModuleFile(moduleName);
+        if (moduleFile is null)
+            return Array.Empty<(string, CompletionItemKind, string)>();
+
+        try
+        {
+            var lines = File.ReadAllLines(moduleFile);
+            var exports = new Dictionary<string, (CompletionItemKind Kind, string Detail)>(
+                StringComparer.Ordinal);
+
+            foreach (var rawLine in lines)
+            {
+                var line = rawLine.Trim();
+                var function = Regex.Match(
+                    line,
+                    @"^(?:(?:public|static|async)\s+)*def\s+(?<name>[A-Za-z_]\w*)\s*\((?<args>[^)]*)\)(?:\s*->\s*(?<return>[^:{]+))?");
+                if (function.Success)
+                {
+                    var signature = "def " + function.Groups["name"].Value +
+                                    "(" + function.Groups["args"].Value + ")";
+                    if (function.Groups["return"].Success)
+                        signature += " -> " + function.Groups["return"].Value.Trim();
+                    exports[function.Groups["name"].Value] =
+                        (CompletionItemKind.Function, signature);
+                    continue;
+                }
+
+                var type = Regex.Match(line, @"^(?:public\s+)?(?<kind>class|interface)\s+(?<name>[A-Za-z_]\w*)");
+                if (type.Success)
+                {
+                    exports[type.Groups["name"].Value] =
+                        (type.Groups["kind"].Value == "class"
+                            ? CompletionItemKind.Class
+                            : CompletionItemKind.Interface,
+                         type.Groups["kind"].Value + " " + type.Groups["name"].Value);
+                    continue;
+                }
+
+                var variable = Regex.Match(
+                    line,
+                    @"^(?:public\s+)?(?<name>[A-Za-z_]\w*)\s*(?::\s*(?<type>[^=]+?))?\s*=");
+                if (variable.Success)
+                {
+                    var detail = variable.Groups["type"].Success
+                        ? variable.Groups["name"].Value + ": " + variable.Groups["type"].Value.Trim()
+                        : "Exported module variable";
+                    exports[variable.Groups["name"].Value] = (CompletionItemKind.Variable, detail);
+                }
+            }
+
+            return exports.Select(item => (item.Key, item.Value.Kind, item.Value.Detail)).ToArray();
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return Array.Empty<(string, CompletionItemKind, string)>();
+        }
+    }
+
+    private IEnumerable<string> GetImportedNamespaces()
+    {
+        foreach (Match match in Regex.Matches(
+                     source,
+                     @"^\s*(?:global\s+)?using\s+(?!static\b)(?:(?<alias>[A-Za-z_]\w*)\s*=\s*)?(?<target>[A-Za-z_][A-Za-z0-9_.]*)\s*;?",
+                     RegexOptions.Multiline))
+        {
+            if (!match.Groups["alias"].Success)
+                yield return match.Groups["target"].Value;
+        }
+    }
+
+    private IEnumerable<string> GetUsingStaticTypeNames() =>
+        Regex.Matches(
+                source,
+                @"^\s*(?:global\s+)?using\s+static\s+(?<target>[A-Za-z_][A-Za-z0-9_.]*)\s*;?",
+                RegexOptions.Multiline)
+            .Select(match => match.Groups["target"].Value)
+            .ToArray();
+
+    private string? ResolveRequiredLibrary(string receiver)
+    {
+        var rootReceiver = receiver.Split('.')[0];
+
+        foreach (Match match in Regex.Matches(
+                     source,
+                     @"^\s*require\s+(?<items>[^\r\n#]*?)(?:\s*//.*)?$",
+                     RegexOptions.Multiline))
+        {
+            foreach (var item in match.Groups["items"].Value.Split(','))
+            {
+                var parsed = Regex.Match(
+                    item.Trim(),
+                    @"^(?<name>[A-Za-z_]\w*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
+                if (!parsed.Success)
+                    continue;
+
+                var name = parsed.Groups["name"].Value;
+                var exposedName = parsed.Groups["alias"].Success
+                    ? parsed.Groups["alias"].Value
+                    : name;
+
+                if (exposedName.Equals(rootReceiver, StringComparison.Ordinal) &&
+                    SharpThonLibraries.IsSupported(name))
+                    return SharpThonLibraries.NormalizeName(name);
+            }
+        }
+
+        return null;
+    }
+
+    private Type? ResolveDotNetType(string name)
+    {
+        var namespaces = GetImportedNamespaces().ToArray();
+
+        foreach (Match match in Regex.Matches(
+                     source,
+                     @"^\s*(?:global\s+)?using\s+(?<alias>[A-Za-z_]\w*)\s*=\s*(?<target>[A-Za-z_][A-Za-z0-9_.]*)\s*;?",
+                     RegexOptions.Multiline))
+        {
+            if (match.Groups["alias"].Value == name)
+                return DotNetMetadataIndex.ResolveType(match.Groups["target"].Value, namespaces);
+        }
+
+        return DotNetMetadataIndex.ResolveType(name, namespaces);
+    }
+
+    private static CompletionItem[] GetLibraryCompletions(string library, string receiver)
+    {
+        var body = GetLibraryMemberBody(library, receiver);
+        if (!receiver.Contains('.'))
+            body = RemoveNestedLibraryClasses(body);
+
+        var pattern = receiver.Contains('.')
+            ? @"^\s*public\s+(?<modifiers>(?:(?:static|readonly|const|virtual|override)\s+)*)(?<type>[A-Za-z_][A-Za-z0-9_?.<>\[\], ]*?)\s+(?<name>[A-Za-z_]\w*)\s*(?<parameters>\([^;{}\r\n]*\))?\s*(?==>|=>|\{|\=|;)"
+            : @"^\s*public\s+(?<modifiers>(?:(?:static|readonly|const|virtual|override)\s+)*)(?<type>[A-Za-z_][A-Za-z0-9_?.<>\[\], ]*?)\s+(?<name>[A-Za-z_]\w*)\s*(?<parameters>\([^;{}\r\n]*\))?\s*(?==>|=>|\{|\=|;)";
+        var results = new Dictionary<string, CompletionItem>(StringComparer.Ordinal);
+
+        foreach (Match match in Regex.Matches(body, pattern, RegexOptions.Multiline))
+        {
+            var returnType = match.Groups["type"].Value.Trim();
+            if (returnType is "class" or "struct" or "interface" or "enum")
+                continue;
+
+            var name = match.Groups["name"].Value;
+            var isMethod = match.Groups["parameters"].Success;
+            var signature = isMethod
+                ? $"{returnType} {name}{match.Groups["parameters"].Value}"
+                : $"{returnType} {name}";
+            var kind = isMethod ? CompletionItemKind.Method : CompletionItemKind.Property;
+
+            results.TryAdd(name, new CompletionItem
+            {
+                Label = name,
+                Kind = kind,
+                Detail = signature,
+                InsertText = isMethod ? name + "()" : name,
+                SortText = name
+            });
+        }
+
+        return results.Values
+            .OrderBy(item => item.Label, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static string RemoveNestedLibraryClasses(string body)
+    {
+        var declarations = Regex.Matches(
+            body,
+            @"public\s+(?:(?:sealed|static|abstract)\s+)*class\s+[A-Za-z_]\w*\s*\{",
+            RegexOptions.Multiline)
+            .Cast<Match>()
+            .ToArray();
+
+        // Keep the module's outer class; only remove nested helper classes
+        // from the root module completion list.
+        foreach (var declaration in declarations.Skip(1).Reverse())
+        {
+            var openingBrace = body.IndexOf('{', declaration.Index + declaration.Length - 1);
+            var closingBrace = openingBrace < 0
+                ? -1
+                : FindMatchingDelimiter(body, openingBrace, '{', '}');
+            if (closingBrace >= openingBrace)
+                body = body.Remove(declaration.Index, closingBrace - declaration.Index + 1);
+        }
+
+        return body;
+    }
+
+    private static string GetLibraryMemberBody(string library, string receiver)
+    {
+        var body = SharpThonLibraries.GetBody(library);
+        var segments = receiver.Split('.');
+
+        foreach (var segment in segments.Skip(1))
+        {
+            var property = Regex.Match(
+                body,
+                @"public\s+static\s+(?:readonly\s+)?(?<type>[A-Za-z_]\w*)\s+" +
+                Regex.Escape(segment) + @"\b");
+            if (!property.Success)
+                return string.Empty;
+
+            var typeName = property.Groups["type"].Value;
+            var declaration = Regex.Match(
+                body,
+                @"public\s+(?:(?:sealed|static|abstract)\s+)*class\s+" +
+                Regex.Escape(typeName) + @"\b");
+            if (!declaration.Success)
+                return string.Empty;
+
+            var openingBrace = body.IndexOf('{', declaration.Index + declaration.Length);
+            var closingBrace = openingBrace < 0
+                ? -1
+                : FindMatchingDelimiter(body, openingBrace, '{', '}');
+            if (closingBrace <= openingBrace)
+                return string.Empty;
+
+            body = body[(openingBrace + 1)..closingBrace];
+        }
+
+        return body;
     }
 
     private CompletionItem? CreateTypeAnnotationCompletion(int lineStart, int offset)
@@ -214,7 +667,7 @@ internal sealed class SharpThonDocumentAnalysis
 
         var expression = match.Groups["expression"].Value;
         var inferredType = InferType(expression);
-        if (inferredType is "dynamic" or "unknown" or "Task")
+        if (inferredType is "dynamic" or "unknown" or "Task" or "Any")
             return null;
 
         var name = match.Groups["name"].Value;
@@ -239,155 +692,13 @@ internal sealed class SharpThonDocumentAnalysis
         Dictionary<string, CompletionItem> items) =>
         items.Values.OrderBy(item => item.Label, StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private IEnumerable<string> GetSiblingModules()
-    {
-        if (!uri.IsFile)
-            return Array.Empty<string>();
-
-        try
-        {
-            var directory = Path.GetDirectoryName(uri.LocalPath);
-            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
-                return Array.Empty<string>();
-
-            var modules = Directory.EnumerateFiles(directory, "*.spy")
-                .Select(Path.GetFileNameWithoutExtension)
-                .Where(name => !string.IsNullOrEmpty(name))
-                .Cast<string>()
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var folder in Directory.EnumerateDirectories(directory))
-            {
-                if (File.Exists(Path.Combine(folder, "index.spy")))
-                    modules.Add(Path.GetFileName(folder));
-            }
-
-            return modules.OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
-        }
-        catch (IOException)
-        {
-            return Array.Empty<string>();
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Array.Empty<string>();
-        }
-    }
-
-    private static IEnumerable<string> GetUsingNamespaces(string beforeCursor)
-    {
-        if (Regex.IsMatch(beforeCursor, @"\busing\s+System\.Threading\.[A-Za-z.]*$"))
-            return new[] { "Tasks" };
-        if (Regex.IsMatch(beforeCursor, @"\busing\s+System\.Collections\.[A-Za-z.]*$"))
-            return new[] { "Generic", "Concurrent" };
-        if (Regex.IsMatch(beforeCursor, @"\busing\s+System\.[A-Za-z.]*$"))
-            return new[] { "Collections", "IO", "Linq", "Net", "Text", "Threading" };
-
-        return new[]
-        {
-            "System", "System.Collections", "System.Collections.Generic",
-            "System.IO", "System.Linq", "System.Net", "System.Text",
-            "System.Threading", "System.Threading.Tasks"
-        };
-    }
-
-    private static IEnumerable<string> GetNamespaceChildren(string receiver) =>
-        receiver switch
-        {
-            "System" => new[] { "Collections", "IO", "Linq", "Net", "Text", "Threading" },
-            "Threading" => new[] { "Tasks" },
-            "Collections" => new[] { "Generic", "Concurrent" },
-            _ => Array.Empty<string>()
-        };
-
-    private string? ResolveRequiredLibrary(string receiver)
-    {
-        foreach (Match match in Regex.Matches(
-                     source,
-                     @"^\s*require\s+(?<items>[^\r\n#]+)",
-                     RegexOptions.Multiline))
-        {
-            foreach (var item in match.Groups["items"].Value.Split(','))
-            {
-                var alias = Regex.Match(
-                    item.Trim(),
-                    @"^(?<name>[A-Za-z_]\w*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
-                if (!alias.Success)
-                    continue;
-
-                var name = alias.Groups["name"].Value;
-                var exposed = alias.Groups["alias"].Success
-                    ? alias.Groups["alias"].Value
-                    : name;
-                var rootReceiver = receiver.Split('.')[0];
-                if (exposed == rootReceiver && SharpThonLibraries.IsSupported(name))
-                    return SharpThonLibraries.NormalizeName(name);
-            }
-        }
-
-        return null;
-    }
-
-    private static IEnumerable<string> GetLibraryMembers(string library, string receiver)
-    {
-        var body = GetLibraryMemberBody(library, receiver);
-        var pattern = receiver.Contains('.')
-            ? @"public\s+(?:(?:static|readonly|virtual|override)\s+)*(?!class\b|struct\b|interface\b|enum\b)[A-Za-z_][A-Za-z0-9_?.<>\[\], ]*?\s+(?<name>[A-Za-z_]\w*)\s*(?=\(|=>|=|\{)"
-            : @"public\s+static\s+(?:readonly\s+)?(?!class\b|struct\b|interface\b|enum\b)[A-Za-z_][A-Za-z0-9_?.<>\[\], ]*?\s+(?<name>[A-Za-z_]\w*)\s*(?=\(|=>|=|\{)";
-
-        return Regex.Matches(body, pattern)
-            .Select(match => match.Groups["name"].Value)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-    }
-
-    private static string GetLibraryMemberBody(string library, string receiver)
-    {
-        var body = SharpThonLibraries.GetBody(library);
-        var segments = receiver.Split('.');
-
-        foreach (var segment in segments.Skip(1))
-        {
-            var property = Regex.Match(
-                body,
-                @"public\s+static\s+(?:readonly\s+)?(?<type>[A-Za-z_]\w*)\s+" +
-                Regex.Escape(segment) + @"\b");
-
-            if (!property.Success)
-                return string.Empty;
-
-            var typeName = property.Groups["type"].Value;
-            var declaration = Regex.Match(
-                body,
-                @"public\s+(?:(?:sealed|static|abstract)\s+)*class\s+" +
-                Regex.Escape(typeName) + @"\b");
-
-            if (!declaration.Success)
-                return string.Empty;
-
-            var openingBrace = body.IndexOf('{', declaration.Index + declaration.Length);
-            var closingBrace = openingBrace < 0
-                ? -1
-                : FindMatchingDelimiter(body, openingBrace, '{', '}');
-
-            if (closingBrace <= openingBrace)
-                return string.Empty;
-
-            body = body[(openingBrace + 1)..closingBrace];
-        }
-
-        return body;
-    }
-
     public Hover? GetHover(LspPosition position)
     {
         if (!TryGetWord(position, out var word, out var range))
             return null;
 
         if (Builtins.TryGetValue(word, out var builtin))
-            return CreateHover(range,
-                $"**{builtin.Signature}**\n\n{builtin.Description}\n\nReturn type: {builtin.ReturnType}");
+            return CreateHover(range, FormatBuiltinHover(word, builtin));
 
         var symbol = Resolve(word, GetOffset(position));
         if (symbol is not null)
@@ -401,23 +712,217 @@ internal sealed class SharpThonDocumentAnalysis
                 _ => "Variable"
             };
             var documentation = GetDeclarationDocstring(symbol.DeclarationOffset);
-            var contents = symbol.Kind is SharpThonSymbolKind.Function or
-                SharpThonSymbolKind.Class or SharpThonSymbolKind.Interface
-                ? "**" + kind + "**\n\n" + symbol.Signature
-                : $"**{kind}**\n\n{symbol.Signature}";
-            if (!string.IsNullOrWhiteSpace(documentation))
-                contents += "\n\n" + documentation;
-            return CreateHover(range, contents);
+            return CreateHover(range, FormatSymbolHover(symbol, kind, documentation));
+        }
+
+        var requiredLibrary = ResolveRequiredLibrary(word);
+        if (requiredLibrary is not null)
+        {
+            var libraryMembers = GetLibraryCompletions(requiredLibrary, word)
+                .Take(18)
+                .Select(item => "- " + item.Detail)
+                .ToArray();
+            var moduleText = "**SharpThon library:** " + requiredLibrary;
+            if (libraryMembers.Length > 0)
+                moduleText += "\n\n**Public members**\n\n" + string.Join("\n", libraryMembers);
+            return CreateHover(range, moduleText);
+        }
+
+        var wordOffset = GetOffset(range.Start);
+        var memberContext = Regex.Match(
+            masked[..wordOffset],
+            @"(?<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.\s*$");
+        if (memberContext.Success)
+        {
+            var receiver = memberContext.Groups["receiver"].Value;
+            var library = ResolveRequiredLibrary(receiver);
+            if (library is not null)
+            {
+                var member = GetLibraryCompletions(library, receiver)
+                    .FirstOrDefault(item => item.Label == word);
+                if (member is not null)
+                    return CreateHover(range, FormatMemberHover(
+                        member.Label,
+                        member.Detail ?? member.Label,
+                        "SharpThon require library: " + library));
+            }
+
+            var dotNetType = ResolveDotNetType(receiver);
+            if (dotNetType is not null)
+            {
+                var member = DotNetMetadataIndex.GetMembers(dotNetType)
+                    .FirstOrDefault(item => item.Name == word);
+                if (member is not null)
+                    return CreateHover(range, FormatMemberHover(
+                        member.Name,
+                        member.Signature,
+                        member.Detail));
+            }
         }
 
         var moduleDocumentation = GetImportedModuleDocstring(word);
         if (!string.IsNullOrWhiteSpace(moduleDocumentation))
             return CreateHover(range, "**Module** " + word + "\n\n" + moduleDocumentation);
 
+        var importedType = ResolveDotNetType(word);
+        if (importedType is not null)
+        {
+            var builder = new System.Text.StringBuilder();
+            builder.Append("### ").Append(GetDotNetTypeKind(importedType))
+                .Append(" ").Append(importedType.FullName ?? importedType.Name).AppendLine();
+            if (importedType.BaseType is not null && importedType.BaseType != typeof(object))
+                builder.Append("**Base type:** ").Append(DotNetMetadataIndex.FormatType(importedType.BaseType)).AppendLine();
+            var interfaces = importedType.GetInterfaces()
+                .Select(DotNetMetadataIndex.FormatType)
+                .Take(8)
+                .ToArray();
+            if (interfaces.Length > 0)
+                builder.Append("**Interfaces:** ").Append(string.Join(", ", interfaces)).AppendLine();
+            builder.Append("**Assembly:** ").Append(importedType.Assembly.GetName().Name);
+            return CreateHover(range, builder.ToString());
+        }
+
         if (BuiltinTypes.Contains(word, StringComparer.Ordinal))
             return CreateHover(range, $"**{word}**\n\nBuilt-in SharpThon type.");
 
         return null;
+    }
+
+    private static string FormatBuiltinHover(string name, BuiltinFunction builtin)
+    {
+        var builder = new System.Text.StringBuilder();
+        builder.Append("### Built-in function ").Append((char)96)
+            .Append(name).Append((char)96).AppendLine();
+        builder.AppendLine();
+        builder.AppendLine(new string((char)96, 3) + "sharpthon");
+        builder.AppendLine(builtin.Signature);
+        builder.AppendLine(new string((char)96, 3));
+        builder.AppendLine();
+        builder.AppendLine(builtin.Description);
+        builder.AppendLine();
+        builder.Append("**Returns:** ").Append((char)96)
+            .Append(builtin.ReturnType).Append((char)96);
+        return builder.ToString();
+    }
+
+    private static string GetDotNetTypeKind(Type type) =>
+        type.IsInterface ? "Interface"
+        : type.IsEnum ? "Enum"
+        : type.IsValueType ? "Struct"
+        : "Class";
+
+    private static string FormatMemberHover(string name, string signature, string declaringType)
+    {
+        var builder = new System.Text.StringBuilder();
+        builder.Append("### ").Append(name).AppendLine();
+        builder.AppendLine();
+        builder.AppendLine(new string((char)96, 3) + "csharp");
+        builder.AppendLine(signature);
+        builder.AppendLine(new string((char)96, 3));
+        builder.AppendLine();
+        builder.Append("**Declared by:** ").Append(declaringType);
+        return builder.ToString();
+    }
+
+    private static string FormatSymbolHover(
+        SharpThonSymbol symbol,
+        string kind,
+        string? documentation)
+    {
+        var builder = new System.Text.StringBuilder();
+        builder.Append("### ").Append(kind).Append(" ").Append((char)96)
+            .Append(symbol.Name).AppendLine(((char)96).ToString());
+        builder.AppendLine();
+        builder.AppendLine(new string((char)96, 3) + "sharpthon");
+        builder.AppendLine(symbol.Signature);
+        builder.AppendLine(new string((char)96, 3));
+
+        if (symbol.Kind == SharpThonSymbolKind.Function)
+        {
+            if (symbol.Parameters.Count > 0)
+            {
+                builder.AppendLine();
+                builder.AppendLine("**Parameters**");
+                foreach (var parameter in symbol.Parameters)
+                {
+                    builder.Append("- **").Append(parameter.Name).Append("**: ")
+                        .Append((char)96).Append(parameter.Type).Append((char)96);
+                    if (parameter.DefaultValue is not null)
+                        builder.Append(" · Default: ").Append((char)96)
+                            .Append(parameter.DefaultValue).Append((char)96);
+                    builder.AppendLine();
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(symbol.ReturnType) &&
+                symbol.ReturnType != "dynamic")
+            {
+                builder.AppendLine();
+                builder.Append("**Returns:** ").Append((char)96)
+                    .Append(symbol.ReturnType).Append((char)96).AppendLine();
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(documentation))
+        {
+            builder.AppendLine();
+            builder.AppendLine("---");
+            builder.AppendLine();
+            builder.AppendLine(documentation.Trim());
+        }
+
+        return builder.ToString().TrimEnd();
+    }
+
+    public CodeAction[] GetCodeActions(LspRange requestedRange)
+    {
+        var sourceLines = source.Split('\n');
+        if (sourceLines.Length == 0)
+            return Array.Empty<CodeAction>();
+
+        var lineNumber = Math.Clamp(requestedRange.Start.Line, 0, sourceLines.Length - 1);
+        var lineStart = GetOffset(new LspPosition { Line = lineNumber, Character = 0 });
+        var lineEnd = source.IndexOf('\n', lineStart);
+        if (lineEnd < 0)
+            lineEnd = source.Length;
+
+        var line = source[lineStart..lineEnd];
+        var match = Regex.Match(
+            line,
+            @"^(?<indent>\s*)(?<name>[A-Za-z_]\w*)\s*=(?!=|>)\s*(?<expression>.+?)\s*$");
+        if (!match.Success)
+            return Array.Empty<CodeAction>();
+
+        var expression = match.Groups["expression"].Value;
+        var inferredType = InferType(expression);
+        if (inferredType is "dynamic" or "unknown" or "Task" or "Any")
+            return Array.Empty<CodeAction>();
+
+        var name = match.Groups["name"].Value;
+        var replacement = match.Groups["indent"].Value +
+                          name + ": " + inferredType + " = " + expression;
+        var edit = new TextEdit
+        {
+            Range = CreateRange(lineStart, lineEnd),
+            NewText = replacement
+        };
+
+        return new[]
+        {
+            new CodeAction
+            {
+                Title = $"Add inferred type annotation: {name}: {inferredType}",
+                Kind = CodeActionKind.QuickFix,
+                IsPreferred = true,
+                Edit = new WorkspaceEdit
+                {
+                    Changes = new Dictionary<string, TextEdit[]>
+                    {
+                        [uri.ToString()] = new[] { edit }
+                    }
+                }
+            }
+        };
     }
 
     public Location? GetDefinition(LspPosition position)
@@ -481,29 +986,170 @@ internal sealed class SharpThonDocumentAnalysis
         var symbol = Resolve(name, offset);
         Builtins.TryGetValue(name, out var builtin);
 
-        if (symbol?.Kind != SharpThonSymbolKind.Function && builtin is null)
+        if (symbol?.Kind == SharpThonSymbolKind.Function || builtin is not null)
+        {
+            var signature = symbol?.Signature ?? builtin!.Signature;
+            var parameters = symbol?.Parameters ?? ParseBuiltinParameters(signature);
+            var activeParameter = CountTopLevelCommas(open + 1, offset);
+
+            return new SignatureHelp
+            {
+                ActiveSignature = 0,
+                ActiveParameter = parameters.Count == 0 ? 0 : Math.Min(activeParameter, parameters.Count - 1),
+                Signatures = new[]
+                {
+                    new SignatureInformation
+                    {
+                        Label = signature,
+                        Documentation = new MarkupContent
+                        {
+                            Kind = MarkupKind.Markdown,
+                            Value = symbol is not null
+                                ? "SharpThon function. Return type: " + symbol.ReturnType
+                                : builtin!.Description + "\n\nReturn type: " + builtin.ReturnType
+                        },
+                        Parameters = parameters.Select(parameter =>
+                            new ParameterInformation
+                            {
+                                Label = parameter.Name + ": " + parameter.Type
+                            }).ToArray()
+                    }
+                }
+            };
+        }
+
+        IReadOnlyList<DotNetMemberEntry> overloads = Array.Empty<DotNetMemberEntry>();
+        Type? declaringType = null;
+        var staticOnly = false;
+        var receiverMatch = Regex.Match(
+            masked[..nameStart],
+            @"(?<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.\s*$");
+
+        if (receiverMatch.Success)
+        {
+            var receiver = receiverMatch.Groups["receiver"].Value;
+            var library = ResolveRequiredLibrary(receiver);
+            if (library is not null)
+            {
+                var member = GetLibraryCompletions(library, receiver)
+                    .FirstOrDefault(item => item.Label == name);
+                if (member is null || member.Kind != CompletionItemKind.Method)
+                    return null;
+
+                var label = member.Detail ?? member.Label + "()";
+                var parameters = ParseSignatureParameterLabels(label);
+                return BuildExternalSignatureHelp(
+                    label,
+                    "SharpThon require library: " + library,
+                    parameters,
+                    open,
+                    offset);
+            }
+
+            declaringType = ResolveDotNetType(receiver);
+        }
+        else
+        {
+            foreach (var typeName in GetUsingStaticTypeNames())
+            {
+                var candidateType = DotNetMetadataIndex.ResolveType(typeName, GetImportedNamespaces());
+                if (candidateType is null)
+                    continue;
+
+                var candidateOverloads = DotNetMetadataIndex.GetMethodOverloads(
+                    candidateType,
+                    name,
+                    staticOnly: true);
+                if (candidateOverloads.Count == 0)
+                    continue;
+
+                declaringType = candidateType;
+                overloads = candidateOverloads;
+                staticOnly = true;
+                break;
+            }
+        }
+
+        if (declaringType is not null && overloads.Count == 0)
+            overloads = DotNetMetadataIndex.GetMethodOverloads(declaringType, name, staticOnly);
+
+        if (overloads.Count == 0)
             return null;
 
-        var signature = symbol?.Signature ?? builtin!.Signature;
-        var parameters = symbol?.Parameters ?? ParseBuiltinParameters(signature);
-        var activeParameter = CountTopLevelCommas(open + 1, offset);
+        var signatureInfos = overloads.Select(item =>
+        {
+            var openParen = item.Signature.IndexOf('(');
+            var closeParen = item.Signature.LastIndexOf(')');
+            var parameterText = openParen >= 0 && closeParen > openParen
+                ? item.Signature[(openParen + 1)..closeParen]
+                : string.Empty;
+            var parameterLabels = ParseSignatureParameterLabels(parameterText);
+
+            return new SignatureInformation
+            {
+                Label = item.Signature,
+                Documentation = new MarkupContent
+                {
+                    Kind = MarkupKind.Markdown,
+                    Value = "Public .NET API member declared by " + item.Detail
+                },
+                Parameters = parameterLabels.Select(label =>
+                    new ParameterInformation { Label = label }).ToArray()
+            };
+        }).ToArray();
 
         return new SignatureHelp
         {
             ActiveSignature = 0,
-            ActiveParameter = parameters.Count == 0 ? 0 : Math.Min(activeParameter, parameters.Count - 1),
+            ActiveParameter = signatureInfos[0].Parameters.Length == 0
+                ? 0
+                : Math.Min(CountTopLevelCommas(open + 1, offset), signatureInfos[0].Parameters.Length - 1),
+            Signatures = signatureInfos
+        };
+    }
+
+    private SignatureHelp BuildExternalSignatureHelp(
+        string signature,
+        string documentation,
+        IReadOnlyList<string> parameters,
+        int open,
+        int offset)
+    {
+        return new SignatureHelp
+        {
+            ActiveSignature = 0,
+            ActiveParameter = parameters.Count == 0
+                ? 0
+                : Math.Min(CountTopLevelCommas(open + 1, offset), parameters.Count - 1),
             Signatures = new[]
             {
                 new SignatureInformation
                 {
                     Label = signature,
-                    Parameters = parameters.Select(parameter =>
-                        new ParameterInformation { Label = parameter.Name }).ToArray()
+                    Documentation = new MarkupContent
+                    {
+                        Kind = MarkupKind.Markdown,
+                        Value = documentation
+                    },
+                    Parameters = parameters.Select(label =>
+                        new ParameterInformation { Label = label }).ToArray()
                 }
             }
         };
     }
 
+    private static IReadOnlyList<string> ParseSignatureParameterLabels(string signature)
+    {
+        var start = signature.IndexOf('(');
+        var end = signature.LastIndexOf(')');
+        var value = start >= 0 && end > start
+            ? signature[(start + 1)..end]
+            : signature;
+        return SplitTopLevel(value, ',')
+            .Select(parameter => parameter.Trim())
+            .Where(parameter => parameter.Length > 0)
+            .ToArray();
+    }
 
     public DocumentHighlight[] GetDocumentHighlights(LspPosition position)
     {
@@ -908,6 +1554,9 @@ internal sealed class SharpThonDocumentAnalysis
     private string InferType(string value)
     {
         value = value.Trim().TrimEnd(';');
+        var awaited = value.StartsWith("await ", StringComparison.Ordinal);
+        if (awaited)
+            value = value[6..].TrimStart();
 
         if (value.Length >= 2 &&
             ((value.StartsWith('"') && value.EndsWith('"')) ||
@@ -928,20 +1577,100 @@ internal sealed class SharpThonDocumentAnalysis
         if (value.Contains("=>", StringComparison.Ordinal) || value.StartsWith("lambda ", StringComparison.Ordinal))
             return "function";
 
+        var memberCall = Regex.Match(
+            value,
+            @"^(?<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.(?<member>[A-Za-z_]\w*)\s*\(");
+        if (memberCall.Success)
+        {
+            var receiver = memberCall.Groups["receiver"].Value;
+            var memberName = memberCall.Groups["member"].Value;
+            var library = ResolveRequiredLibrary(receiver);
+            if (library is not null)
+            {
+                var member = GetLibraryCompletions(library, receiver)
+                    .FirstOrDefault(item => item.Label == memberName);
+                var returnType = member is null ? null : GetLeadingSignatureType(member.Detail);
+                if (returnType is not null)
+                    return NormalizeExternalType(returnType);
+            }
+
+            var dotNetType = ResolveDotNetType(receiver);
+            if (dotNetType is not null)
+            {
+                var method = DotNetMetadataIndex.GetMethodOverloads(dotNetType, memberName)
+                    .FirstOrDefault();
+                var returnType = method is null ? null : GetLeadingSignatureType(method.Signature);
+                if (returnType is not null)
+                    return NormalizeExternalType(returnType);
+            }
+        }
+
         var call = Regex.Match(value, @"^(?<name>[A-Za-z_]\w*)\s*\(");
         if (call.Success)
         {
+            var name = call.Groups["name"].Value;
             var function = symbols.FirstOrDefault(symbol =>
-                symbol.Name == call.Groups["name"].Value &&
+                symbol.Name == name &&
                 symbol.Kind == SharpThonSymbolKind.Function);
             if (function is not null)
-                return IsAsyncDeclaration(function.DeclarationOffset)
-                    ? "Task"
-                    : function.ReturnType;
+                return awaited
+                    ? function.ReturnType
+                    : IsAsyncDeclaration(function.DeclarationOffset) ? "Task" : function.ReturnType;
+
+            if (Builtins.TryGetValue(name, out var builtin))
+                return builtin.ReturnType;
+
+            foreach (var typeName in GetUsingStaticTypeNames())
+            {
+                var staticType = DotNetMetadataIndex.ResolveType(typeName, GetImportedNamespaces());
+                if (staticType is null)
+                    continue;
+
+                var method = DotNetMetadataIndex.GetMethodOverloads(staticType, name, staticOnly: true)
+                    .FirstOrDefault();
+                var returnType = method is null ? null : GetLeadingSignatureType(method.Signature);
+                if (returnType is not null)
+                    return NormalizeExternalType(returnType);
+            }
+        }
+
+        var constructor = Regex.Match(value, @"^(?:new\s+)?(?<name>[A-Za-z_]\w*)\s*\(");
+        if (constructor.Success)
+        {
+            var name = constructor.Groups["name"].Value;
+            if (symbols.Any(symbol =>
+                    symbol.Name == name &&
+                    symbol.Kind == SharpThonSymbolKind.Class))
+                return name;
+
+            if (ResolveDotNetType(name) is { } dotNetClass)
+                return DotNetMetadataIndex.FormatType(dotNetClass);
         }
 
         return "dynamic";
     }
+
+    private static string? GetLeadingSignatureType(string? signature)
+    {
+        if (string.IsNullOrWhiteSpace(signature))
+            return null;
+
+        var index = signature.IndexOf(' ');
+        return index <= 0 ? null : signature[..index];
+    }
+
+    private static string NormalizeExternalType(string type) =>
+        type switch
+        {
+            "string" => "str",
+            "object" => "Any",
+            "void" => "None",
+            "Boolean" => "bool",
+            "Int32" => "int",
+            "Double" => "double",
+            "Single" => "float",
+            _ => type
+        };
 
     private static Hover CreateHover(LspRange range, string value) => new()
     {
@@ -1204,14 +1933,8 @@ internal sealed class SharpThonDocumentAnalysis
 
         try
         {
-            var directory = Path.GetDirectoryName(uri.LocalPath);
-            if (string.IsNullOrEmpty(directory))
-                return null;
-
-            var modulePath = Path.Combine(directory, moduleName + ".spy");
-            if (!File.Exists(modulePath))
-                modulePath = Path.Combine(directory, moduleName, "index.spy");
-            if (!File.Exists(modulePath))
+            var modulePath = ResolveModuleFile(moduleName);
+            if (modulePath is null)
                 return null;
 
             return ExtractLeadingDocstring(File.ReadAllText(modulePath));
@@ -1284,7 +2007,9 @@ internal sealed class SharpThonDocumentAnalysis
                 lineEnd = source.Length;
 
             var line = source[cursor..lineEnd].Trim();
-            if (line.Length == 0 || line == "{")
+            if (line.Length == 0 || line == "{" ||
+                line.StartsWith("#", StringComparison.Ordinal) ||
+                line.StartsWith("//", StringComparison.Ordinal))
             {
                 cursor = lineEnd + 1;
                 continue;

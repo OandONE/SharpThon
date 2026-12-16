@@ -61,7 +61,49 @@
           "description": "Optional path to a built SharpThon.LSP DLL or executable. When empty, the extension runs the server project with dotnet run."
         }
       }
-    }
+    },
+    "configurationDefaults": {
+      "[sharpthon]": {
+        "editor.tabSize": 4,
+        "editor.indentSize": 4,
+        "editor.insertSpaces": true,
+        "editor.detectIndentation": false,
+        "editor.autoIndent": "full",
+        "editor.autoClosingQuotes": "always",
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "semanticTokenScopes": [
+      {
+        "language": "sharpthon",
+        "scopes": {
+          "class": [
+            "entity.name.type.class.sharpthon"
+          ],
+          "interface": [
+            "entity.name.type.interface.sharpthon"
+          ],
+          "function": [
+            "entity.name.function.sharpthon"
+          ],
+          "parameter": [
+            "variable.parameter.sharpthon"
+          ],
+          "variable": [
+            "variable.other.readwrite.sharpthon"
+          ],
+          "type": [
+            "entity.name.type.sharpthon"
+          ],
+          "keyword": [
+            "keyword.control.sharpthon"
+          ],
+          "number": [
+            "constant.numeric.sharpthon"
+          ]
+        }
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./",

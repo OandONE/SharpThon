@@ -1306,7 +1306,7 @@ public static class SharpThonParser
     // C# namespace, alias, and generated using-static directives.
     public static readonly Parser<string> UsingStatement =
         from statement in Parse.Regex(
-            @"using\s+(?:static\s+)?[A-Za-z_][A-Za-z0-9_.]*(?:\s*=\s*[A-Za-z_][A-Za-z0-9_.]*)?\s*;?"
+            @"(?:global\s+)?using\s+(?:static\s+)?[A-Za-z_][A-Za-z0-9_.]*(?:\s*=\s*[A-Za-z_][A-Za-z0-9_.]*)?\s*;?"
         )
         select statement.Trim().TrimEnd(';') + ";";
 

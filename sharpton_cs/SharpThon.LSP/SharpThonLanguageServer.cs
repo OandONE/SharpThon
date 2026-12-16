@@ -33,6 +33,10 @@ public sealed class SharpThonLanguageServer
                 {
                     TriggerCharacters = new[] { ".", " ", ")" }
                 },
+                CodeActionProvider = new CodeActionOptions
+                {
+                    CodeActionKinds = new[] { CodeActionKind.QuickFix, CodeActionKind.RefactorRewrite }
+                },
                 DefinitionProvider = true,
                 ReferencesProvider = true,
                 DocumentHighlightProvider = true,
@@ -115,6 +119,16 @@ public sealed class SharpThonLanguageServer
             IsIncomplete = false,
             Items = analysis.GetCompletions(parameters.Position)
         });
+    }
+
+    [JsonRpcMethod("textDocument/codeAction")]
+    public Task<CodeAction[]> TextDocumentCodeActionAsync(CodeActionParams parameters)
+    {
+        if (!TryGetText(parameters.TextDocument.Uri, out var text))
+            return Task.FromResult(Array.Empty<CodeAction>());
+
+        var analysis = new SharpThonDocumentAnalysis(text, parameters.TextDocument.Uri);
+        return Task.FromResult(analysis.GetCodeActions(parameters.Range));
     }
 
     [JsonRpcMethod(Methods.TextDocumentHoverName)]
@@ -290,20 +304,54 @@ public sealed class SharpThonLanguageServer
         return false;
     }
 
+    private static string RemoveIncompleteDirectives(string source)
+    {
+        var lines = source.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var result = new string[lines.Length];
+        var validRequire = new Regex(
+            @"^require\s+[A-Za-z_]\w*(?:\s+as\s+[A-Za-z_]\w*)?(?:\s*,\s*[A-Za-z_]\w*(?:\s+as\s+[A-Za-z_]\w*)?)*$",
+            RegexOptions.CultureInvariant);
+        var validUsing = new Regex(
+            @"^(?:global\s+)?using\s+(?:static\s+)?(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;?$",
+            RegexOptions.CultureInvariant);
+
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var code = StripComment(lines[index]).Trim();
+            var incompleteRequire =
+                Regex.IsMatch(code, @"^require(?:\s|$)") && !validRequire.IsMatch(code);
+            var incompleteUsing =
+                Regex.IsMatch(code, @"^(?:global\s+)?using(?:\s|$)") && !validUsing.IsMatch(code);
+
+            result[index] = incompleteRequire || incompleteUsing
+                ? string.Empty
+                : lines[index];
+        }
+
+        return string.Join("\n", result);
+    }
+
     private static Diagnostic[] Analyze(string text, string? sourceFile, Uri documentUri)
     {
         var diagnostics = new List<Diagnostic>();
         var lines = text.Replace("\r\n", "\n").Split('\n');
+        var docstringLines = SharpThonDocstringScanner.FindDocstringLineNumbers(text);
         var transpiler = new Transpiler();
+
+        // An incomplete require directive is a normal editor state while the
+        // user is typing a comma-separated list or an alias. Keep the original
+        // source for diagnostics, but omit unfinished directives from the
+        // temporary transpilation input.
+        var validationText = RemoveIncompleteDirectives(text);
 
         // Transpiler exercises source preparation, parser integration, type
         // inference and symbol handling without writing generated files.
         try
         {
             if (sourceFile is not null)
-                transpiler.ValidateImports(text, sourceFile);
+                transpiler.ValidateImports(validationText, sourceFile);
 
-            transpiler.TranspileWithMapping(text);
+            transpiler.TranspileWithMapping(validationText);
         }
         catch (SharpThonImportException exception)
         {
@@ -340,12 +388,15 @@ public sealed class SharpThonLanguageServer
 
         for (var i = 0; i < lines.Length; i++)
         {
+            if (docstringLines.Contains(i))
+                continue;
+
             var uncommented = StripComment(lines[i]);
             var code = uncommented.Trim();
             if (code.Length == 0 || code == "{" ||
                 code.StartsWith("import ", StringComparison.Ordinal) ||
-                code.StartsWith("require ", StringComparison.Ordinal) ||
-                Regex.IsMatch(code, @"^using\s+[A-Za-z_][A-Za-z0-9_.]*(?:\s*;)?$"))
+                Regex.IsMatch(code, @"^(?:global\s+)?using(?:\s|$)") ||
+                Regex.IsMatch(code, @"^require(?:\s|$)"))
                 continue;
 
             if (IsMemberAssignmentStatement(code))

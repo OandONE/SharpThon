@@ -155,11 +155,17 @@ public class Transpiler
         foreach (var line in lines)
         {
             var trimmed = line.Trim();
-            if (trimmed.StartsWith("using ", StringComparison.Ordinal))
+            if ((trimmed.StartsWith("using ", StringComparison.Ordinal) ||
+             trimmed.StartsWith("global using ", StringComparison.Ordinal)))
                 usingLines.Add(line);
             else
                 nonUsingLines.Add(line);
         }
+
+        // C# global using directives must precede every ordinary using.
+        usingLines = usingLines
+            .OrderBy(line => line.TrimStart().StartsWith("global using ", StringComparison.Ordinal) ? 0 : 1)
+            .ToList();
 
         // Remove the generated top-level main() call if one exists.
         nonUsingLines = nonUsingLines
@@ -280,11 +286,18 @@ public class Transpiler
         {
             var line = lines[i];
             var trimmed = line.Trim();
-            if (trimmed.StartsWith("using ", StringComparison.Ordinal))
+            if ((trimmed.StartsWith("using ", StringComparison.Ordinal) ||
+             trimmed.StartsWith("global using ", StringComparison.Ordinal)))
                 usingPairs.Add((line, sourceLineNumbers[i]));
             else if (!Regex.IsMatch(trimmed, @"^main\(\);\s*$"))
                 nonUsingPairs.Add((line, sourceLineNumbers[i]));
         }
+
+        // Keep global using directives ahead of normal using directives while
+        // retaining their original source-line mapping.
+        usingPairs = usingPairs
+            .OrderBy(pair => pair.Line.TrimStart().StartsWith("global using ", StringComparison.Ordinal) ? 0 : 1)
+            .ToList();
 
         var pairSplit = SplitTopLevelProgramCodeWithMapping(nonUsingPairs);
         bool hasUserMain = pairSplit.MemberLines.Any(pair =>
@@ -1918,7 +1931,8 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         // Remove ever line using from body
         var lines = body.Split('\n');
         var filteredLines = lines.Where(line =>
-            !line.TrimStart().StartsWith("using ", StringComparison.Ordinal)
+            !(line.TrimStart().StartsWith("using ", StringComparison.Ordinal) ||
+             line.TrimStart().StartsWith("global using ", StringComparison.Ordinal))
         ).ToList();
         body = string.Join("\n", filteredLines);
 
@@ -5102,6 +5116,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         string source)
     {
         var lines = source.Split('\n');
+        var docstringLines = SharpThonDocstringScanner.FindDocstringLineNumbers(source);
         var output = new List<string>(lines.Length);
         var lineMap = new List<int>(lines.Length);
         var frames = new Stack<IndentationFrame>();
@@ -5111,6 +5126,13 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
         for (int i = 0; i < lines.Length; i++)
         {
             var raw = lines[i];
+            if (docstringLines.Contains(i))
+            {
+                output.Add("");
+                lineMap.Add(i + 1);
+                continue;
+            }
+
             var trimmed = raw.Trim();
             var indent = GetIndentationWidth(raw);
 

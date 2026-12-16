@@ -281,4 +281,72 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
 
+
+    [Fact]
+    public async Task MultilineFunctionDocstring_IsNotReportedAsSyntaxError()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def greet(name: str) -> str:\n" +
+            "    \"\"\"Return a greeting.\n" +
+            "\n" +
+            "    The docstring may span several lines.\n" +
+            "    \"\"\"\n" +
+            "    return name\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
+    public async Task ModuleDocstring_IsNotReportedAsSyntaxError()
+    {
+        var diagnostics = await AnalyzeSource(
+            "\"\"\"Module documentation.\n" +
+            "More details on the next line.\n" +
+            "\"\"\"\n" +
+            "value = 1\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
+    public async Task ClassDocstring_IsNotReportedAsSyntaxError()
+    {
+        var diagnostics = await AnalyzeSource(
+            "class User:\n" +
+            "    \"\"\"Represents a user.\n" +
+            "    This is a second line.\n" +
+            "    \"\"\"\n" +
+            "    pass\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+
+    [Fact]
+    public async Task GlobalUsingDirective_DoesNotProduceSyntaxError()
+    {
+        var diagnostics = await AnalyzeSource("global using System;\n");
+        Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
+    }
+
+
+
+    [Theory]
+    [InlineData("require")]
+    [InlineData("require os,")]
+    [InlineData("require os as")]
+    [InlineData("using")]
+    [InlineData("using ")]
+    [InlineData("global using")]
+    public async Task IncompleteDirectives_AreNotReportedWhileTyping(string source)
+    {
+        var diagnostics = await AnalyzeSource(source);
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax" ||
+            item.Message.Contains("Unexpected", StringComparison.OrdinalIgnoreCase));
+    }
+
 }

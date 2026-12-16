@@ -10,6 +10,9 @@
       "include": "#f-strings"
     },
     {
+      "include": "#docstrings"
+    },
+    {
       "include": "#strings"
     },
     {
@@ -211,7 +214,7 @@
       ]
     },
     "identifiers": {
-      "name": "variable.other.sharpthon",
+      "name": "variable.other.readwrite.sharpthon",
       "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
     },
     "parameter-declarations": {
@@ -222,6 +225,40 @@
           "name": "variable.parameter.sharpthon"
         }
       }
+    },
+    "docstrings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.double.documentation.sharpthon",
+          "begin": "\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.sharpthon"
+            }
+          },
+          "end": "\"\"\"",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.sharpthon"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.triple.single.documentation.sharpthon",
+          "begin": "'''",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.sharpthon"
+            }
+          },
+          "end": "'''",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.sharpthon"
+            }
+          }
+        }
+      ]
     }
   }
 }
