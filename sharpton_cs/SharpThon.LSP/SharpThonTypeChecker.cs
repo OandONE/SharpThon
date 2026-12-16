@@ -503,14 +503,7 @@ internal sealed class SharpThonTypeChecker
             if (parameter.Name is "self" or "cls" or "_")
                 continue;
 
-            var bodyLength = Math.Max(0, function.BodyEnd - function.BodyStart);
-            if (bodyLength == 0)
-                continue;
-
-            var body = masked.Substring(function.BodyStart, bodyLength);
-            if (Regex.IsMatch(
-                    body,
-                    $@"(?<![A-Za-z0-9_]){Regex.Escape(parameter.Name)}(?![A-Za-z0-9_])"))
+            if (IsParameterUsedInReachableCode(function, parameter.Name))
                 continue;
 
             AddUnnecessaryDiagnostic(
@@ -518,6 +511,47 @@ internal sealed class SharpThonTypeChecker
                 parameter.Name.Length,
                 $"Parameter '{parameter.Name}' is never used.");
         }
+    }
+
+    private bool IsParameterUsedInReachableCode(FunctionInfo function, string parameterName)
+    {
+        var usage = new Regex(
+            $@"(?<![A-Za-z0-9_]){Regex.Escape(parameterName)}(?![A-Za-z0-9_])");
+        int? returnIndent = null;
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+        {
+            var lineOffset = offset;
+            offset += lines[lineNumber].Length + 1;
+
+            if (lineOffset < function.BodyStart || lineOffset >= function.BodyEnd)
+                continue;
+
+            var line = maskedLines[lineNumber];
+            if (line.Trim().Length == 0)
+                continue;
+
+            var indent = CountLeadingWhitespace(lines[lineNumber]);
+            if (returnIndent.HasValue)
+            {
+                if (indent < returnIndent.Value)
+                    returnIndent = null;
+                else
+                    continue;
+            }
+
+            // Only reachable reads count as uses. A reference after an
+            // unconditional return must not keep an otherwise unused
+            // parameter from receiving the unnecessary-code hint.
+            if (usage.IsMatch(line))
+                return true;
+
+            if (Regex.IsMatch(line, @"^\\s*return\\b"))
+                returnIndent = indent;
+        }
+
+        return false;
     }
 
     private void CheckUnreachableCode()
