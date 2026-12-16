@@ -262,7 +262,7 @@ public sealed class LanguageServerDiagnosticsTests
         var diagnostics = await AnalyzeSource(
             "def fij(value: int, unused: int) -> int:\\n" +
             "    return value\\n" +
-            "    Write(unused)\\n");
+            "    return unused\\n");
 
         Assert.Contains(diagnostics, item =>
             item.Message.Contains("Parameter 'unused' is never used", StringComparison.Ordinal) &&
