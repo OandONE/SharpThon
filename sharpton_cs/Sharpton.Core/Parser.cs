@@ -1340,6 +1340,15 @@ public static class SharpThonParser
         from passKw in Parse.String("pass").Token()
         select "";
 
+    // Loop control statements map directly to their C# counterparts.
+    public static readonly Parser<string> BreakStatement =
+        from breakKw in Parse.String("break").Token()
+        select "break;";
+
+    public static readonly Parser<string> ContinueStatement =
+        from continueKw in Parse.String("continue").Token()
+        select "continue;";
+
     // Raise (Python-style):
     //   raise "message"          -> throw new System.Exception("message");
     //   raise SomeException(...) -> throw new SomeException(...);
@@ -1484,6 +1493,8 @@ public static class SharpThonParser
             .Or(ReturnStatement)
             .Or(RaiseStatement)
             .Or(PassStatement)
+            .Or(BreakStatement)
+            .Or(ContinueStatement)
             .Or(WriteCall)
             .Or(PropertyDecl)
             .Or(GetAccessor)
