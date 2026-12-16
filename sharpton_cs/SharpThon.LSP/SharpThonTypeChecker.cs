@@ -1001,85 +1001,386 @@ internal sealed class SharpThonTypeChecker
     {
         foreach (var function in functions)
         {
-            var localDeclarations = variables
+            // Brace-style functions keep their existing parser/type-checker
+            // semantics. Definite-assignment flow is currently for off-side suites.
+            if (function.BodyStart > 0 && masked[function.BodyStart - 1] == '{')
+                continue;
+
+            var localNames = variables
                 .Where(variable =>
                     variable.DeclarationOffset >= function.BodyStart &&
                     variable.ScopeStart == function.BodyStart &&
                     variable.ScopeEnd == function.BodyEnd)
-                .GroupBy(variable => variable.Name, StringComparer.Ordinal)
-                .ToDictionary(
-                    group => group.Key,
-                    group => group.Min(variable => variable.DeclarationOffset),
-                    StringComparer.Ordinal);
+                .Select(variable => variable.Name)
+                .ToHashSet(StringComparer.Ordinal);
 
-            if (localDeclarations.Count == 0)
+            if (localNames.Count == 0)
                 continue;
 
-            foreach (Match match in IdentifierToken.Matches(masked, function.BodyStart))
+            var bodyLines = GetFunctionBodyLineNumbers(function)
+                .Select(lineNumber => new FlowLine(
+                    lineNumber,
+                    CountLeadingWhitespace(lines[lineNumber]),
+                    maskedLines[lineNumber].Trim()))
+                .Where(line => line.Code.Length > 0)
+                .ToArray();
+
+            if (bodyLines.Length == 0)
+                continue;
+
+            var assigned = function.Parameters
+                .Select(parameter => parameter.Name)
+                .ToHashSet(StringComparer.Ordinal);
+
+            var index = 0;
+            _ = AnalyzeDefiniteAssignmentSuite(
+                bodyLines,
+                ref index,
+                bodyLines[0].Indent,
+                function,
+                localNames,
+                assigned,
+                withinLoop: false);
+        }
+    }
+
+    private (HashSet<string> Assigned, bool Terminates) AnalyzeDefiniteAssignmentSuite(
+        IReadOnlyList<FlowLine> bodyLines,
+        ref int index,
+        int suiteIndent,
+        FunctionInfo function,
+        HashSet<string> localNames,
+        HashSet<string> incomingAssigned,
+        bool withinLoop)
+    {
+        var assigned = new HashSet<string>(incomingAssigned, StringComparer.Ordinal);
+
+        while (index < bodyLines.Count)
+        {
+            var line = bodyLines[index];
+            if (line.Indent < suiteIndent)
+                break;
+
+            if (line.Indent > suiteIndent)
             {
-                if (match.Index >= function.BodyEnd)
-                    break;
+                index++;
+                continue;
+            }
 
-                // Reads inside a nested function belong to that nested scope.
-                if (FindContainingFunction(match.Index)?.DeclarationOffset !=
-                    function.DeclarationOffset)
+            if (IsIfHeader(line.Code))
+            {
+                var branch = AnalyzeDefiniteIfChain(
+                    bodyLines,
+                    ref index,
+                    suiteIndent,
+                    function,
+                    localNames,
+                    assigned,
+                    withinLoop);
+
+                assigned = branch.Assigned;
+                if (branch.Terminates)
+                    return (assigned, true);
+                continue;
+            }
+
+            // A nested function/class has its own execution and local scope.
+            // Its body must not assign names in the containing function.
+            if (IsNestedScopeHeader(line.Code))
+            {
+                index++;
+                while (index < bodyLines.Count && bodyLines[index].Indent > line.Indent)
+                    index++;
+                continue;
+            }
+
+            if (IsLoopHeader(line.Code))
+            {
+                AnalyzeUnboundReadsOnLine(line.LineNumber, function, localNames, assigned);
+                index++;
+
+                var loopAssigned = new HashSet<string>(assigned, StringComparer.Ordinal);
+                AddLoopTargets(line.Code, loopAssigned, localNames);
+
+                if (index < bodyLines.Count && bodyLines[index].Indent > line.Indent)
                 {
-                    continue;
+                    var childIndent = bodyLines[index].Indent;
+                    _ = AnalyzeDefiniteAssignmentSuite(
+                        bodyLines,
+                        ref index,
+                        childIndent,
+                        function,
+                        localNames,
+                        loopAssigned,
+                        withinLoop: true);
                 }
 
-                var name = match.Value;
-                if (!localDeclarations.TryGetValue(name, out var firstDeclaration))
-                    continue;
-
-                if (function.Parameters.Any(parameter => parameter.Name == name))
-                    continue;
-
-                if (globalDeclarations.TryGetValue(function.DeclarationOffset, out var globals) &&
-                    globals.Contains(name))
+                // A loop may execute zero times. Its body assignments therefore
+                // do not become definitely assigned after the loop.
+                if (index < bodyLines.Count &&
+                    bodyLines[index].Indent == line.Indent &&
+                    Regex.IsMatch(bodyLines[index].Code, @"^else\s*:\s*$"))
                 {
-                    continue;
-                }
-
-                if (nonlocalDeclarations.TryGetValue(function.DeclarationOffset, out var nonlocals) &&
-                    nonlocals.Contains(name))
-                {
-                    continue;
-                }
-
-                if (!IsVariableReadAt(match))
-                    continue;
-
-                // A local assignment makes the name local throughout the
-                // function. Reading it before its first assignment must not
-                // silently fall back to a module-level variable.
-                var isBeforeFirstAssignment = match.Index < firstDeclaration;
-                if (!isBeforeFirstAssignment && GetPosition(firstDeclaration).Line ==
-                    GetPosition(match.Index).Line)
-                {
-                    var position = GetPosition(match.Index);
-                    var line = maskedLines[position.Line];
-                    var firstAssignment = VariableHeader.Match(line);
-
-                    if (firstAssignment.Success &&
-                        firstAssignment.Groups["name"].Value == name)
+                    index++;
+                    if (index < bodyLines.Count && bodyLines[index].Indent > line.Indent)
                     {
-                        var valueStart = firstAssignment.Groups["value"].Index;
-                        var previousStatementSeparator = line.LastIndexOf(';', position.Character);
-                        isBeforeFirstAssignment =
-                            position.Character >= valueStart &&
-                            previousStatementSeparator < valueStart;
+                        var elseIndent = bodyLines[index].Indent;
+                        _ = AnalyzeDefiniteAssignmentSuite(
+                            bodyLines,
+                            ref index,
+                            elseIndent,
+                            function,
+                            localNames,
+                            assigned,
+                            withinLoop: false);
                     }
                 }
 
-                if (!isBeforeFirstAssignment)
-                    continue;
+                continue;
+            }
 
-                AddDiagnostic(
-                    match.Index,
-                    match.Length,
-                    $"Local variable '{name}' is accessed before assignment.");
+            if (Regex.IsMatch(line.Code, @"^(?:async\s+)?with\b.+:\s*$"))
+            {
+                AnalyzeUnboundReadsOnLine(line.LineNumber, function, localNames, assigned);
+                var withAssigned = new HashSet<string>(assigned, StringComparer.Ordinal);
+                AddWithTarget(line.Code, withAssigned, localNames);
+                index++;
+
+                if (index < bodyLines.Count && bodyLines[index].Indent > line.Indent)
+                {
+                    var childIndent = bodyLines[index].Indent;
+                    var child = AnalyzeDefiniteAssignmentSuite(
+                        bodyLines,
+                        ref index,
+                        childIndent,
+                        function,
+                        localNames,
+                        withAssigned,
+                        withinLoop);
+
+                    assigned = child.Assigned;
+                    if (child.Terminates)
+                        return (assigned, true);
+                }
+                else
+                {
+                    assigned = withAssigned;
+                }
+
+                continue;
+            }
+
+            // Try/except/finally paths are analyzed for reads, but assignments
+            // in one arm are not assumed to be present in every other arm yet.
+            if (IsFlowBlockHeader(line.Code))
+            {
+                index++;
+                if (index < bodyLines.Count && bodyLines[index].Indent > line.Indent)
+                {
+                    var childIndent = bodyLines[index].Indent;
+                    _ = AnalyzeDefiniteAssignmentSuite(
+                        bodyLines,
+                        ref index,
+                        childIndent,
+                        function,
+                        localNames,
+                        assigned,
+                        withinLoop);
+                }
+                continue;
+            }
+
+            AnalyzeUnboundReadsOnLine(line.LineNumber, function, localNames, assigned);
+            ApplyLocalAssignment(line.LineNumber, assigned, localNames);
+
+            if (Regex.IsMatch(line.Code, @"^(?:return|raise|throw)\b") ||
+                (withinLoop && Regex.IsMatch(line.Code, @"^(?:break|continue)\b")))
+            {
+                index++;
+                return (assigned, true);
+            }
+
+            index++;
+        }
+
+        return (assigned, false);
+    }
+
+    private (HashSet<string> Assigned, bool Terminates) AnalyzeDefiniteIfChain(
+        IReadOnlyList<FlowLine> bodyLines,
+        ref int index,
+        int headerIndent,
+        FunctionInfo function,
+        HashSet<string> localNames,
+        HashSet<string> incomingAssigned,
+        bool withinLoop)
+    {
+        var branchStates = new List<(HashSet<string> Assigned, bool Terminates)>();
+        var hasElse = false;
+        var firstBranch = true;
+
+        while (index < bodyLines.Count)
+        {
+            var header = bodyLines[index];
+            if (header.Indent != headerIndent ||
+                (firstBranch
+                    ? !IsIfHeader(header.Code)
+                    : !IsIfAlternativeHeader(header.Code)))
+            {
+                break;
+            }
+
+            var isElse = Regex.IsMatch(header.Code, @"^else\s*:\s*$");
+            hasElse |= isElse;
+            if (!isElse)
+                AnalyzeUnboundReadsOnLine(header.LineNumber, function, localNames, incomingAssigned);
+
+            index++;
+            var branchAssigned = new HashSet<string>(incomingAssigned, StringComparer.Ordinal);
+            var branchTerminates = false;
+
+            if (index < bodyLines.Count && bodyLines[index].Indent > headerIndent)
+            {
+                var branchIndent = bodyLines[index].Indent;
+                var branch = AnalyzeDefiniteAssignmentSuite(
+                    bodyLines,
+                    ref index,
+                    branchIndent,
+                    function,
+                    localNames,
+                    branchAssigned,
+                    withinLoop);
+
+                branchAssigned = branch.Assigned;
+                branchTerminates = branch.Terminates;
+            }
+
+            branchStates.Add((branchAssigned, branchTerminates));
+            firstBranch = false;
+
+            if (index >= bodyLines.Count ||
+                bodyLines[index].Indent != headerIndent ||
+                !IsIfAlternativeHeader(bodyLines[index].Code))
+            {
+                break;
             }
         }
+
+        // If there is no final else, the condition may be false and the
+        // incoming assignment state remains a possible path.
+        if (!hasElse)
+            branchStates.Add((new HashSet<string>(incomingAssigned, StringComparer.Ordinal), false));
+
+        var continuingBranches = branchStates
+            .Where(branch => !branch.Terminates)
+            .Select(branch => branch.Assigned)
+            .ToArray();
+
+        if (continuingBranches.Length == 0)
+            return (new HashSet<string>(incomingAssigned, StringComparer.Ordinal), true);
+
+        var merged = new HashSet<string>(
+            continuingBranches[0],
+            StringComparer.Ordinal);
+
+        foreach (var branch in continuingBranches.Skip(1))
+            merged.IntersectWith(branch);
+
+        return (merged, false);
+    }
+
+    private void AnalyzeUnboundReadsOnLine(
+        int lineNumber,
+        FunctionInfo function,
+        HashSet<string> localNames,
+        HashSet<string> assigned)
+    {
+        var lineStart = GetLineStartOffset(lineNumber);
+        var lineEnd = lineStart + maskedLines[lineNumber].Length;
+
+        foreach (Match match in IdentifierToken.Matches(masked, lineStart))
+        {
+            if (match.Index >= lineEnd)
+                break;
+
+            if (FindContainingFunction(match.Index)?.DeclarationOffset !=
+                function.DeclarationOffset)
+            {
+                continue;
+            }
+
+            var name = match.Value;
+            if (!localNames.Contains(name) ||
+                assigned.Contains(name) ||
+                !IsVariableReadAt(match))
+            {
+                continue;
+            }
+
+            AddDiagnostic(
+                match.Index,
+                match.Length,
+                $"Local variable '{name}' is accessed before assignment.");
+        }
+    }
+
+    private static bool IsNestedScopeHeader(string code) =>
+        (code.StartsWith("def ", StringComparison.Ordinal) && code.EndsWith(':')) ||
+        (code.StartsWith("class ", StringComparison.Ordinal) && code.EndsWith(':')) ||
+        (code.StartsWith("interface ", StringComparison.Ordinal) && code.EndsWith(':'));
+
+    private void ApplyLocalAssignment(
+        int lineNumber,
+        HashSet<string> assigned,
+        HashSet<string> localNames)
+    {
+        var assignment = VariableHeader.Match(maskedLines[lineNumber]);
+        if (assignment.Success)
+        {
+            var name = assignment.Groups["name"].Value;
+            if (localNames.Contains(name))
+                assigned.Add(name);
+        }
+    }
+
+    private static void AddLoopTargets(
+        string code,
+        HashSet<string> assigned,
+        HashSet<string> localNames)
+    {
+        var loop = Regex.Match(
+            code,
+            @"^(?:async\s+)?for\s+(?<targets>\([^)]*\)|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+in\b");
+
+        if (loop.Success)
+        {
+            foreach (Match target in IdentifierToken.Matches(loop.Groups["targets"].Value))
+            {
+                if (localNames.Contains(target.Value))
+                    assigned.Add(target.Value);
+            }
+            return;
+        }
+
+        var cStyleLoop = Regex.Match(
+            code,
+            @"^for\s*\(\s*(?<target>[A-Za-z_]\w*)\s*=");
+
+        if (cStyleLoop.Success && localNames.Contains(cStyleLoop.Groups["target"].Value))
+            assigned.Add(cStyleLoop.Groups["target"].Value);
+    }
+
+    private static void AddWithTarget(
+        string code,
+        HashSet<string> assigned,
+        HashSet<string> localNames)
+    {
+        var binding = Regex.Match(
+            code,
+            @"^(?:async\s+)?with\b.*?\bas\s+(?<target>[A-Za-z_]\w*)\s*:");
+
+        if (binding.Success && localNames.Contains(binding.Groups["target"].Value))
+            assigned.Add(binding.Groups["target"].Value);
     }
 
     private void CheckUndefinedFunctionCalls()
