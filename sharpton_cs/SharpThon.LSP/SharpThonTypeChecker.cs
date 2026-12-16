@@ -558,7 +558,7 @@ internal sealed class SharpThonTypeChecker
 
     private string? InferArithmeticExpressionType(string expression, int offset)
     {
-        var clean = MaskCommentsAndStrings(expression);
+        var clean = expression;
         var match = Regex.Match(
             clean,
             @"^(?<left>.+?)\s*(?<operator>[+-])\s*(?<right>.+)$");
