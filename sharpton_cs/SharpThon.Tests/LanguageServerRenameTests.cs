@@ -30,7 +30,8 @@ public sealed class LanguageServerRenameTests
             });
 
             Assert.NotNull(edit);
-            var changes = Assert.Single(edit!.Changes);
+            Assert.NotNull(edit!.Changes);
+            var changes = Assert.Single(edit.Changes);
             Assert.Equal(2, changes.Value.Length);
             Assert.All(changes.Value, change => Assert.Equal("sum_values", change.NewText));
         }
