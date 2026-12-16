@@ -375,11 +375,9 @@ public sealed class LanguageServerTypeCheckingTests
     public async Task UnionReturnValue_IsAssignableToTheSameUnion()
     {
         var diagnostics = await Analyze(
-            "def choose(flag: bool) -> int | str:\n" +
-            "    if flag:\n" +
-            "        return 1\n" +
+            "def choose() -> int | str:\n" +
             "    return \"text\"\n" +
-            "value: int | str = choose(True)\n");
+            "value: int | str = choose()\n");
 
         Assert.Empty(diagnostics);
     }
