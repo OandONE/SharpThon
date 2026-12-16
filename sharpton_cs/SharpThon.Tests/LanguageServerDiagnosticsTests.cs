@@ -260,9 +260,9 @@ public sealed class LanguageServerDiagnosticsTests
     public async Task ParameterUsedOnlyAfterReturn_IsStillMarkedUnused()
     {
         var diagnostics = await AnalyzeSource(
-            "def fij(value: int, unused: int) -> int:\\n" +
-            "    return value\\n" +
-            "    return unused\\n");
+            "def fij(value: int, unused: int) -> int:\n" +
+            "    return value\n" +
+            "    return unused\n");
 
         Assert.Contains(diagnostics, item =>
             item.Message.Contains("Parameter 'unused' is never used", StringComparison.Ordinal) &&
