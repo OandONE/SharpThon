@@ -1105,6 +1105,24 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task ExceptionAlias_IsAssignedInsideExceptHandler()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def read_value() -> None:\n" +
+            "    try:\n" +
+            "        raise ValueError()\n" +
+            "    except Exception as error:\n" +
+            "        Write(error)\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Local variable 'error' is accessed before assignment", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'error' is not defined", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
     public async Task WithTarget_IsRecognizedAsAFunctionLocalName()
     {
         var diagnostics = await AnalyzeSource(
