@@ -1,5 +1,7 @@
 # SharpThon برای Visual Studio Code
 
+English: [README.md](README.md)
+
 پشتیبانی زبان SharpThon در Visual Studio Code. این افزونه برای فایل‌های `.spy` فعال می‌شود و به Language Server مبتنی بر .NET در همین مخزن متصل می‌شود.
 
 ## قابلیت‌ها

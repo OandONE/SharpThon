@@ -1,5 +1,7 @@
 # SharpThon for Visual Studio Code
 
+فارسی: [README.fa.md](README.fa.md)
+
 SharpThon language support for Visual Studio Code. The extension activates for
 `.spy` files and connects to the .NET Language Server included in this repository.
 
