@@ -1094,6 +1094,23 @@ internal sealed class SharpThonTypeChecker
                 continue;
             }
 
+            if (Regex.IsMatch(line.Code, @"^try\\s*:\\s*$"))
+            {
+                var tryFlow = AnalyzeDefiniteTryChain(
+                    bodyLines,
+                    ref index,
+                    suiteIndent,
+                    function,
+                    localNames,
+                    assigned,
+                    withinLoop);
+
+                assigned = tryFlow.Assigned;
+                if (tryFlow.Terminates)
+                    return (assigned, true);
+                continue;
+            }
+
             if (IsLoopHeader(line.Code))
             {
                 AnalyzeUnboundReadsOnLine(line.LineNumber, function, localNames, assigned);
@@ -1208,6 +1225,175 @@ internal sealed class SharpThonTypeChecker
         }
 
         return (assigned, false);
+    }
+
+    private (HashSet<string> Assigned, bool Terminates) AnalyzeDefiniteTryChain(
+        IReadOnlyList<FlowLine> bodyLines,
+        ref int index,
+        int headerIndent,
+        FunctionInfo function,
+        HashSet<string> localNames,
+        HashSet<string> incomingAssigned,
+        bool withinLoop)
+    {
+        var initial = new HashSet<string>(incomingAssigned, StringComparer.Ordinal);
+        index++; // consume try:
+
+        var tryAssigned = new HashSet<string>(initial, StringComparer.Ordinal);
+        var tryTerminates = false;
+
+        if (index < bodyLines.Count && bodyLines[index].Indent > headerIndent)
+        {
+            var tryIndent = bodyLines[index].Indent;
+            var tryFlow = AnalyzeDefiniteAssignmentSuite(
+                bodyLines,
+                ref index,
+                tryIndent,
+                function,
+                localNames,
+                tryAssigned,
+                withinLoop);
+
+            tryAssigned = tryFlow.Assigned;
+            tryTerminates = tryFlow.Terminates;
+        }
+
+        // The try-else suite runs only after normal completion of the try body.
+        if (index < bodyLines.Count &&
+            bodyLines[index].Indent == headerIndent &&
+            Regex.IsMatch(bodyLines[index].Code, @"^else\s*:\s*$"))
+        {
+            var elseHeader = bodyLines[index++];
+            AnalyzeUnboundReadsOnLine(
+                elseHeader.LineNumber,
+                function,
+                localNames,
+                tryAssigned);
+
+            if (index < bodyLines.Count && bodyLines[index].Indent > headerIndent)
+            {
+                var elseIndent = bodyLines[index].Indent;
+                var elseFlow = AnalyzeDefiniteAssignmentSuite(
+                    bodyLines,
+                    ref index,
+                    elseIndent,
+                    function,
+                    localNames,
+                    tryAssigned,
+                    withinLoop);
+
+                tryAssigned = elseFlow.Assigned;
+                tryTerminates = elseFlow.Terminates;
+            }
+        }
+
+        var continuingBranches = new List<HashSet<string>>();
+        if (!tryTerminates)
+            continuingBranches.Add(tryAssigned);
+
+        // Each except handler is a separate possible path from the incoming
+        // state: an exception may happen before any statement in the try suite.
+        while (index < bodyLines.Count &&
+               bodyLines[index].Indent == headerIndent &&
+               Regex.IsMatch(bodyLines[index].Code, @"^except(?:\s+.+)?\s*:\s*$"))
+        {
+            var exceptHeader = bodyLines[index++];
+            AnalyzeUnboundReadsOnLine(
+                exceptHeader.LineNumber,
+                function,
+                localNames,
+                initial);
+
+            var handlerAssigned = new HashSet<string>(initial, StringComparer.Ordinal);
+            AddExceptionTarget(exceptHeader.Code, handlerAssigned, localNames);
+
+            if (index < bodyLines.Count && bodyLines[index].Indent > headerIndent)
+            {
+                var handlerIndent = bodyLines[index].Indent;
+                var handlerFlow = AnalyzeDefiniteAssignmentSuite(
+                    bodyLines,
+                    ref index,
+                    handlerIndent,
+                    function,
+                    localNames,
+                    handlerAssigned,
+                    withinLoop);
+
+                handlerAssigned = handlerFlow.Assigned;
+                if (!handlerFlow.Terminates)
+                    continuingBranches.Add(handlerAssigned);
+            }
+            else
+            {
+                continuingBranches.Add(handlerAssigned);
+            }
+        }
+
+        if (continuingBranches.Count == 0)
+        {
+            // A finally suite still executes before control leaves the try,
+            // but no path reaches the statement following the try.
+            if (index < bodyLines.Count &&
+                bodyLines[index].Indent == headerIndent &&
+                Regex.IsMatch(bodyLines[index].Code, @"^finally\s*:\s*$"))
+            {
+                index++;
+                if (index < bodyLines.Count && bodyLines[index].Indent > headerIndent)
+                {
+                    var finallyIndent = bodyLines[index].Indent;
+                    _ = AnalyzeDefiniteAssignmentSuite(
+                        bodyLines,
+                        ref index,
+                        finallyIndent,
+                        function,
+                        localNames,
+                        initial,
+                        withinLoop);
+                }
+            }
+
+            return (initial, true);
+        }
+
+        var merged = new HashSet<string>(
+            continuingBranches[0],
+            StringComparer.Ordinal);
+
+        foreach (var branch in continuingBranches.Skip(1))
+            merged.IntersectWith(branch);
+
+        // finally executes on every path that reaches it, so its successful
+        // assignments are definite for every continuing path.
+        if (index < bodyLines.Count &&
+            bodyLines[index].Indent == headerIndent &&
+            Regex.IsMatch(bodyLines[index].Code, @"^finally\s*:\s*$"))
+        {
+            var finallyHeader = bodyLines[index++];
+            AnalyzeUnboundReadsOnLine(
+                finallyHeader.LineNumber,
+                function,
+                localNames,
+                merged);
+
+            if (index < bodyLines.Count && bodyLines[index].Indent > headerIndent)
+            {
+                var finallyIndent = bodyLines[index].Indent;
+                var finallyFlow = AnalyzeDefiniteAssignmentSuite(
+                    bodyLines,
+                    ref index,
+                    finallyIndent,
+                    function,
+                    localNames,
+                    merged,
+                    withinLoop);
+
+                merged = finallyFlow.Assigned;
+                if (finallyFlow.Terminates)
+                    return (merged, true);
+            }
+        }
+
+        return (merged, false);
     }
 
     private (HashSet<string> Assigned, bool Terminates) AnalyzeDefiniteIfChain(
