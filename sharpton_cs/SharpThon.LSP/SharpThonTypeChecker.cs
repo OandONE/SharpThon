@@ -156,9 +156,9 @@ internal sealed class SharpThonTypeChecker
         for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
         {
             var function = FindContainingFunction(offset);
+            var line = maskedLines[lineNumber];
             if (function is not null)
             {
-                var line = maskedLines[lineNumber];
                 var global = Regex.Match(
                     line,
                     @"^\s*global\s+(?!using\b)(?<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;?\s*$");
@@ -347,6 +347,31 @@ internal sealed class SharpThonTypeChecker
                                 name,
                                 $"No binding for nonlocal '{name}' found in an enclosing function.");
                         }
+                    }
+                }
+            }
+            else
+            {
+                var nonlocalAtModule = Regex.Match(
+                    line,
+                    @"^\s*nonlocal\s+(?<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;?\s*$");
+
+                if (nonlocalAtModule.Success)
+                {
+                    var searchOffset = nonlocalAtModule.Groups["names"].Index;
+                    foreach (var name in nonlocalAtModule.Groups["names"].Value.Split(
+                                 ',',
+                                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        var nameIndex = line.IndexOf(name, searchOffset, StringComparison.Ordinal);
+                        if (nameIndex < 0)
+                            continue;
+
+                        searchOffset = nameIndex + name.Length;
+                        AddScopeDeclarationDiagnostic(
+                            offset + nameIndex,
+                            name,
+                            $"Nonlocal '{name}' is not allowed at module scope.");
                     }
                 }
             }
