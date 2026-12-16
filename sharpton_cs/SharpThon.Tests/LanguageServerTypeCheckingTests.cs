@@ -330,6 +330,47 @@ public sealed class LanguageServerTypeCheckingTests
         Assert.Contains("int|str", diagnostic.Message);
     }
 
+
+    [Fact]
+    public async Task TypedVariable_ReassignmentRejectsIncompatibleType()
+    {
+        var diagnostics = await Analyze(
+            "count: int = 1\n" +
+            "count = False\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task InferredVariable_ReassignmentKeepsTheInferredType()
+    {
+        var diagnostics = await Analyze(
+            "count = 1\n" +
+            "count = False\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task LocalVariablesWithSameName_AreCheckedWithinTheirOwnFunctions()
+    {
+        var diagnostics = await Analyze(
+            "def first() -> None:\n" +
+            "    value = 1\n" +
+            "    value = False\n" +
+            "def second() -> None:\n" +
+            "    value = False\n" +
+            "    value = \"text\"\n");
+
+        Assert.Equal(2, diagnostics.Length);
+        Assert.Contains(diagnostics, item => item.Message.Contains("bool", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, item => item.Message.Contains("str", StringComparison.Ordinal));
+    }
+
     private static async Task<Diagnostic[]> Analyze(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

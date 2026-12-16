@@ -44,6 +44,7 @@ internal sealed class SharpThonTypeChecker
     {
         CheckParameterDefaults();
         CheckVariableInitializers();
+        CheckVariableReassignments();
         CheckFunctionCalls();
         CheckReturnStatements();
 
@@ -249,6 +250,41 @@ internal sealed class SharpThonTypeChecker
                             expressionOffset,
                             expression.Length,
                             $"Expression of type '{actual}' cannot be assigned to variable '{match.Groups["name"].Value}' of type '{expected}'.");
+                    }
+                }
+            }
+
+            offset += lines[lineNumber].Length + 1;
+        }
+    }
+
+
+    private void CheckVariableReassignments()
+    {
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+        {
+            var match = VariableHeader.Match(maskedLines[lineNumber]);
+            if (match.Success && !match.Groups["type"].Success)
+            {
+                var name = match.Groups["name"].Value;
+                var previous = ResolvePreviousVariable(name, offset + match.Groups["name"].Index);
+                var expression = lines[lineNumber][match.Groups["value"].Index..].Trim();
+
+                if (previous is not null &&
+                    !IsUnknown(previous.Type) &&
+                    expression.Length > 0)
+                {
+                    var expressionOffset = offset + match.Groups["value"].Index;
+                    var actual = InferExpressionType(expression, expressionOffset);
+
+                    if (!IsAssignable(previous.Type, actual))
+                    {
+                        AddDiagnostic(
+                            expressionOffset,
+                            expression.Length,
+                            $"Expression of type '{actual}' cannot be assigned to variable '{name}' previously inferred as '{previous.Type}'.");
                     }
                 }
             }
@@ -623,6 +659,18 @@ internal sealed class SharpThonTypeChecker
                 item.DeclarationOffset <= offset &&
                 item.ScopeStart <= offset &&
                 offset <= item.ScopeEnd)
+            .OrderBy(item => item.ScopeEnd - item.ScopeStart)
+            .ThenByDescending(item => item.DeclarationOffset)
+            .FirstOrDefault();
+
+
+    private VariableInfo? ResolvePreviousVariable(string name, int offset) =>
+        variables
+            .Where(item =>
+                item.Name == name &&
+                item.DeclarationOffset < offset &&
+                item.ScopeStart <= offset &&
+                offset < item.ScopeEnd)
             .OrderBy(item => item.ScopeEnd - item.ScopeStart)
             .ThenByDescending(item => item.DeclarationOffset)
             .FirstOrDefault();
