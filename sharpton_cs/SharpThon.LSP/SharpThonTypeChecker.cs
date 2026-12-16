@@ -272,52 +272,55 @@ internal sealed class SharpThonTypeChecker
         {
             var line = maskedLines[lineNumber];
             var function = FindContainingFunction(offset);
-            if (function is not null)
-            {
-                var loop = Regex.Match(
-                    line,
-                    @"^\s*(?:async\s+)?for\s+(?<targets>\([^)]*\)|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+in\b");
+            var scopeStart = function?.DeclarationOffset ?? 0;
+            var scopeEnd = function?.BodyEnd ?? source.Length;
 
-                if (loop.Success)
+            var loop = Regex.Match(
+                line,
+                @"^\s*(?:async\s+)?for\s+(?<targets>\([^)]*\)|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+in\b");
+
+            if (loop.Success)
+            {
+                AddControlFlowVariables(
+                    loop.Groups["targets"].Value,
+                    offset + loop.Groups["targets"].Index,
+                    scopeStart,
+                    scopeEnd);
+            }
+            else
+            {
+                var cStyleLoop = Regex.Match(
+                    line,
+                    @"^\s*for\s*\(\s*(?<name>[A-Za-z_]\w*)\s*=");
+
+                if (cStyleLoop.Success)
                 {
                     AddControlFlowVariables(
-                        loop.Groups["targets"].Value,
-                        offset + loop.Groups["targets"].Index,
-                        function);
+                        cStyleLoop.Groups["name"].Value,
+                        offset + cStyleLoop.Groups["name"].Index,
+                        scopeStart,
+                        scopeEnd,
+                        "int");
                 }
                 else
                 {
-                    var cStyleLoop = Regex.Match(
+                    var contextManager = Regex.Match(
                         line,
-                        @"^\s*for\s*\(\s*(?<name>[A-Za-z_]\w*)\s*=");
+                        @"^\s*(?:async\s+)?with\b.*?\bas\s+(?<name>[A-Za-z_]\w*)\s*:");
 
-                    if (cStyleLoop.Success)
+                    var exception = Regex.Match(
+                        line,
+                        @"^\s*(?:except|catch)\b.*?\bas\s+(?<name>[A-Za-z_]\w*)\s*:");
+
+                    var binding = contextManager.Success ? contextManager : exception;
+                    if (binding.Success)
                     {
                         AddControlFlowVariables(
-                            cStyleLoop.Groups["name"].Value,
-                            offset + cStyleLoop.Groups["name"].Index,
-                            function,
-                            "int");
-                    }
-                    else
-                    {
-                        var contextManager = Regex.Match(
-                            line,
-                            @"^\s*(?:async\s+)?with\b.*?\bas\s+(?<name>[A-Za-z_]\w*)\s*:");
-
-                        var exception = Regex.Match(
-                            line,
-                            @"^\s*(?:except|catch)\b.*?\bas\s+(?<name>[A-Za-z_]\w*)\s*:");
-
-                        var binding = contextManager.Success ? contextManager : exception;
-                        if (binding.Success)
-                        {
-                            AddControlFlowVariables(
-                                binding.Groups["name"].Value,
-                                offset + binding.Groups["name"].Index,
-                                function,
-                                exception.Success ? "Exception" : "dynamic");
-                        }
+                            binding.Groups["name"].Value,
+                            offset + binding.Groups["name"].Index,
+                            scopeStart,
+                            scopeEnd,
+                            exception.Success ? "Exception" : "dynamic");
                     }
                 }
             }
@@ -332,7 +335,8 @@ internal sealed class SharpThonTypeChecker
     private void AddControlFlowVariables(
         string targetList,
         int targetOffset,
-        FunctionInfo function,
+        int scopeStart,
+        int scopeEnd,
         string type = "dynamic")
     {
         foreach (Match target in IdentifierToken.Matches(targetList))
@@ -346,15 +350,14 @@ internal sealed class SharpThonTypeChecker
                     item.Name == name && item.DeclarationOffset == declarationOffset))
                 continue;
 
-            // SharpThon currently follows Python's function-local name visibility
-            // for loop/with/exception bindings. The value type remains dynamic
-            // unless the source form provides a reliable type.
+            // Loop, context-manager, and exception targets follow the
+            // surrounding function or module scope.
             variables.Add(new VariableInfo(
                 name,
                 type,
                 declarationOffset,
-                function.DeclarationOffset,
-                function.BodyEnd));
+                scopeStart,
+                scopeEnd));
         }
     }
 
@@ -489,7 +492,7 @@ internal sealed class SharpThonTypeChecker
             // components are not ordinary variable references.
             if (Regex.IsMatch(
                     line,
-                    @"^\\s*(?:import|from|require|(?:global\\s+)?using)\\b"))
+                    @"^\s*(?:import|from|require|(?:global\s+)?using)\b"))
             {
                 continue;
             }
@@ -550,8 +553,6 @@ internal sealed class SharpThonTypeChecker
         {
             var name = match.Groups["name"].Value;
             var offset = match.Groups["name"].Index;
-            var function = FindContainingFunction(offset);
-
             // A declaration header is not a call site.
             if (functions.Any(item =>
                     offset >= item.DeclarationOffset && offset < item.BodyStart))
