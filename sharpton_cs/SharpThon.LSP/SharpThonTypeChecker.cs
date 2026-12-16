@@ -83,6 +83,7 @@ internal sealed class SharpThonTypeChecker
         CheckFunctionCalls();
         CheckReturnStatements();
         CheckUndefinedNames();
+        CheckUnboundLocalReads();
         CheckUndefinedFunctionCalls();
         CheckUnusedParameters();
         CheckUnusedVariables();
@@ -993,6 +994,91 @@ internal sealed class SharpThonTypeChecker
                 offset,
                 name.Length,
                 $"Name '{name}' is not defined in the current scope.");
+        }
+    }
+
+    private void CheckUnboundLocalReads()
+    {
+        foreach (var function in functions)
+        {
+            var localDeclarations = variables
+                .Where(variable =>
+                    variable.DeclarationOffset >= function.BodyStart &&
+                    variable.ScopeStart == function.BodyStart &&
+                    variable.ScopeEnd == function.BodyEnd)
+                .GroupBy(variable => variable.Name, StringComparer.Ordinal)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.Min(variable => variable.DeclarationOffset),
+                    StringComparer.Ordinal);
+
+            if (localDeclarations.Count == 0)
+                continue;
+
+            foreach (Match match in IdentifierToken.Matches(masked, function.BodyStart))
+            {
+                if (match.Index >= function.BodyEnd)
+                    break;
+
+                // Reads inside a nested function belong to that nested scope.
+                if (FindContainingFunction(match.Index)?.DeclarationOffset !=
+                    function.DeclarationOffset)
+                {
+                    continue;
+                }
+
+                var name = match.Value;
+                if (!localDeclarations.TryGetValue(name, out var firstDeclaration))
+                    continue;
+
+                if (function.Parameters.Any(parameter => parameter.Name == name))
+                    continue;
+
+                if (globalDeclarations.TryGetValue(function.DeclarationOffset, out var globals) &&
+                    globals.Contains(name))
+                {
+                    continue;
+                }
+
+                if (nonlocalDeclarations.TryGetValue(function.DeclarationOffset, out var nonlocals) &&
+                    nonlocals.Contains(name))
+                {
+                    continue;
+                }
+
+                if (!IsVariableReadAt(match))
+                    continue;
+
+                // A local assignment makes the name local throughout the
+                // function. Reading it before its first assignment must not
+                // silently fall back to a module-level variable.
+                var isBeforeFirstAssignment = match.Index < firstDeclaration;
+                if (!isBeforeFirstAssignment && GetPosition(firstDeclaration).Line ==
+                    GetPosition(match.Index).Line)
+                {
+                    var position = GetPosition(match.Index);
+                    var line = maskedLines[position.Line];
+                    var firstAssignment = VariableHeader.Match(line);
+
+                    if (firstAssignment.Success &&
+                        firstAssignment.Groups["name"].Value == name)
+                    {
+                        var valueStart = firstAssignment.Groups["value"].Index;
+                        var previousStatementSeparator = line.LastIndexOf(';', position.Character);
+                        isBeforeFirstAssignment =
+                            position.Character >= valueStart &&
+                            previousStatementSeparator < valueStart;
+                    }
+                }
+
+                if (!isBeforeFirstAssignment)
+                    continue;
+
+                AddDiagnostic(
+                    match.Index,
+                    match.Length,
+                    $"Local variable '{name}' is accessed before assignment.");
+            }
         }
     }
 
