@@ -69,6 +69,7 @@ public sealed class LanguageServerDiagnosticsTests
             var sourceFile = Path.Combine(directory, "main.spy");
             File.WriteAllText(
                 sourceFile,
+                "value = 1\n" +
                 "if value > 0:\n" +
                 "    Write(\"positive\")\n" +
                 "else:\n" +
@@ -231,6 +232,49 @@ public sealed class LanguageServerDiagnosticsTests
         Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
     }
 
+
+    [Fact]
+    public async Task UndefinedVariable_IsReportedAtModuleScope()
+    {
+        var diagnostics = await AnalyzeSource("result = missing_value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Name 'missing_value' is not defined", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UndefinedFunction_IsReportedAtModuleScope()
+    {
+        var diagnostics = await AnalyzeSource("missing_func()\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Name 'missing_func' is not defined", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ModuleLoopTarget_IsRecognizedAndIterableIsChecked()
+    {
+        var diagnostics = await AnalyzeSource(
+            "for item in missing_items:\n" +
+            "    Write(item)\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Name 'missing_items' is not defined", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'item' is not defined", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ModuleVariable_IsAvailableInsideFunction()
+    {
+        var diagnostics = await AnalyzeSource(
+            "value = 1\n" +
+            "def get_value() -> int:\n" +
+            "    return value\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'value' is not defined", StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task UndefinedVariable_IsReportedInsideFunction()
