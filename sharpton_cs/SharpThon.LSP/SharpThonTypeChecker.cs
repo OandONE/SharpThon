@@ -36,7 +36,12 @@ internal sealed class SharpThonTypeChecker
         "sorted", "reversed", "min", "max", "sum", "abs", "round", "pow",
         "divmod", "any", "all", "map", "filter", "open", "format", "isinstance",
         "issubclass", "super", "print", "input", "Exception", "ValueError",
-        "TypeError", "RuntimeError", "NotImplementedError"
+        "TypeError", "RuntimeError", "NotImplementedError",
+        "__import__", "aiter", "anext", "ascii", "bin", "breakpoint", "bytearray", "bytes",
+        "callable", "chr", "classmethod", "compile", "complex", "delattr", "dir", "eval",
+        "exec", "frozenset", "getattr", "globals", "hasattr", "hash", "help", "hex", "id",
+        "iter", "locals", "memoryview", "next", "oct", "ord", "property", "repr", "setattr",
+        "slice", "staticmethod", "vars"
     };
 
     private readonly string source;
@@ -70,6 +75,7 @@ internal sealed class SharpThonTypeChecker
         CheckFunctionCalls();
         CheckReturnStatements();
         CheckUndefinedNames();
+        CheckUndefinedFunctionCalls();
         CheckUnusedParameters();
         CheckUnusedVariables();
         CheckUnreachableCode();
@@ -368,6 +374,38 @@ internal sealed class SharpThonTypeChecker
             knownIdentifiers.Add(match.Groups["name"].Value);
         }
 
+        var importedNamespaces = new List<string>();
+        var staticUsingTypes = new List<string>();
+
+        foreach (var rawLine in maskedLines)
+        {
+            var line = rawLine.Trim();
+            var namespaceUsing = Regex.Match(
+                line,
+                @"^(?:global\\s+)?using\\s+(?<namespace>[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\s*;?$");
+            if (namespaceUsing.Success)
+                importedNamespaces.Add(namespaceUsing.Groups["namespace"].Value);
+
+            var staticUsing = Regex.Match(
+                line,
+                @"^(?:global\\s+)?using\\s+static\\s+(?<type>[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\s*;?$");
+            if (staticUsing.Success)
+                staticUsingTypes.Add(staticUsing.Groups["type"].Value);
+        }
+
+        foreach (var typeName in staticUsingTypes)
+        {
+            var type = DotNetMetadataIndex.ResolveType(typeName, importedNamespaces);
+            if (type is null)
+                continue;
+
+            foreach (var member in DotNetMetadataIndex.GetMembers(type, staticOnly: true))
+            {
+                if (member.IsMethod)
+                    knownIdentifiers.Add(member.Name);
+            }
+        }
+
         for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
         {
             var line = maskedLines[lineNumber].Trim();
@@ -487,6 +525,48 @@ internal sealed class SharpThonTypeChecker
                 offset < item.ScopeEnd &&
                 (item.ScopeStart == function.BodyStart || item.DeclarationOffset < offset));
             if (alreadyDeclaredInScope || ResolveVariable(name, offset) is not null)
+                continue;
+
+            AddDiagnostic(
+                offset,
+                name.Length,
+                $"Name '{name}' is not defined in the current scope.");
+        }
+    }
+
+    private void CheckUndefinedFunctionCalls()
+    {
+        foreach (Match match in CallExpression.Matches(masked))
+        {
+            var name = match.Groups["name"].Value;
+            var offset = match.Groups["name"].Index;
+            var function = FindContainingFunction(offset);
+            if (function is null)
+                continue;
+
+            // A declaration header is not a call site.
+            if (functions.Any(item =>
+                    offset >= item.DeclarationOffset && offset < item.BodyStart))
+            {
+                continue;
+            }
+
+            if (knownIdentifiers.Contains(name))
+                continue;
+
+            // A local, parameter, captured, or module-level callable may be
+            // declared as a variable instead of a function.
+            if (variables.Any(item =>
+                    item.Name == name &&
+                    item.ScopeStart <= offset &&
+                    offset < item.ScopeEnd))
+            {
+                continue;
+            }
+
+            // Keep constructor/type names conservative until class and imported
+            // type resolution is complete.
+            if (name.Length > 0 && char.IsUpper(name[0]))
                 continue;
 
             AddDiagnostic(
