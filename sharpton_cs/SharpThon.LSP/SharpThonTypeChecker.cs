@@ -286,10 +286,10 @@ internal sealed class SharpThonTypeChecker
                 var line = maskedLines[lineNumber];
                 var global = Regex.Match(
                     line,
-                    @"^\\s*global\\s+(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+                    @"^\s*global\s+(?<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;?\s*$");
                 var nonlocal = Regex.Match(
                     line,
-                    @"^\\s*nonlocal\\s+(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+                    @"^\s*nonlocal\s+(?<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;?\s*$");
 
                 if (global.Success && nonlocalDeclarations.TryGetValue(function.DeclarationOffset, out var declaredNonlocals))
                 {
@@ -1679,16 +1679,28 @@ internal sealed class SharpThonTypeChecker
         return "int";
     }
 
-    private VariableInfo? ResolveVariable(string name, int offset) =>
-        variables
+    private VariableInfo? ResolveVariable(string name, int offset)
+    {
+        var currentFunction = FindContainingFunction(offset);
+        var nonlocalOwner = currentFunction is not null &&
+                            nonlocalDeclarations.TryGetValue(currentFunction.DeclarationOffset, out var nonlocals) &&
+                            nonlocals.Contains(name)
+            ? FindNonlocalBindingFunction(currentFunction, name)
+            : null;
+
+        return variables
             .Where(item =>
                 item.Name == name &&
-                item.DeclarationOffset <= offset &&
                 item.ScopeStart <= offset &&
-                offset <= item.ScopeEnd)
+                offset <= item.ScopeEnd &&
+                (item.DeclarationOffset <= offset ||
+                 (nonlocalOwner is not null &&
+                  FindContainingFunction(item.DeclarationOffset)?.DeclarationOffset ==
+                      nonlocalOwner.DeclarationOffset)))
             .OrderBy(item => item.ScopeEnd - item.ScopeStart)
             .ThenByDescending(item => item.DeclarationOffset)
             .FirstOrDefault();
+    }
 
 
     private VariableInfo? ResolvePreviousVariable(string name, int offset) =>
