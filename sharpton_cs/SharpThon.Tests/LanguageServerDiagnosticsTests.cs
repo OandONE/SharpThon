@@ -205,6 +205,28 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task UnusedRequireAlias_IsMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource("require os as operating_system\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Import 'operating_system' is never used", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Hint &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+    }
+
+    [Fact]
+    public async Task UsedRequireAlias_IsNotMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource(
+            "require os as operating_system\n" +
+            "Write(operating_system.getcwd())\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Import 'operating_system' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task RequireDirective_DoesNotProduceSyntaxError()
     {
         var diagnostics = await AnalyzeSource("require os\n");
