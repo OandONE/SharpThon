@@ -518,16 +518,9 @@ internal sealed class SharpThonTypeChecker
         var usage = new Regex(
             $@"(?<![A-Za-z0-9_]){Regex.Escape(parameterName)}(?![A-Za-z0-9_])");
         int? returnIndent = null;
-        var offset = 0;
 
-        for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+        foreach (var lineNumber in GetFunctionBodyLineNumbers(function))
         {
-            var lineOffset = offset;
-            offset += lines[lineNumber].Length + 1;
-
-            if (lineOffset < function.BodyStart || lineOffset >= function.BodyEnd)
-                continue;
-
             var line = maskedLines[lineNumber];
             if (line.Trim().Length == 0)
                 continue;
@@ -554,22 +547,52 @@ internal sealed class SharpThonTypeChecker
         return false;
     }
 
+    private IEnumerable<int> GetFunctionBodyLineNumbers(FunctionInfo function)
+    {
+        var bodyStart = Math.Clamp(function.BodyStart, 0, source.Length);
+        var startLine = GetPosition(bodyStart).Line;
+        var declarationLine = GetPosition(function.DeclarationOffset).Line;
+        var headerIndent = CountLeadingWhitespace(lines[declarationLine]);
+
+        // C-style bodies are already bounded by their matching braces.
+        if (bodyStart > 0 && masked[bodyStart - 1] == '{')
+        {
+            var offset = 0;
+            for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+            {
+                if (offset >= bodyStart && offset < function.BodyEnd)
+                    yield return lineNumber;
+
+                offset += lines[lineNumber].Length + 1;
+            }
+
+            yield break;
+        }
+
+        // For off-side suites, determine the end from indentation rather than
+        // relying on a cached body-end offset. This also handles a body whose
+        // end lands exactly at its start after an incomplete editor buffer.
+        for (var lineNumber = startLine; lineNumber < lines.Length; lineNumber++)
+        {
+            if (lines[lineNumber].Trim().Length > 0 &&
+                CountLeadingWhitespace(lines[lineNumber]) <= headerIndent)
+            {
+                yield break;
+            }
+
+            yield return lineNumber;
+        }
+    }
+
     private void CheckUnreachableCode()
     {
         foreach (var function in functions)
         {
             int? returnIndent = null;
-            var offset = 0;
 
-            for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+            foreach (var lineNumber in GetFunctionBodyLineNumbers(function))
             {
                 var line = maskedLines[lineNumber];
-                var lineOffset = offset;
-                offset += lines[lineNumber].Length + 1;
-
-                if (lineOffset < function.BodyStart || lineOffset >= function.BodyEnd)
-                    continue;
-
                 var code = line.Trim();
                 if (code.Length == 0)
                     continue;
@@ -583,7 +606,7 @@ internal sealed class SharpThonTypeChecker
                     {
                         var firstCodeCharacter = line.Length - line.TrimStart().Length;
                         AddUnnecessaryDiagnostic(
-                            lineOffset + firstCodeCharacter,
+                            GetLineStartOffset(lineNumber) + firstCodeCharacter,
                             Math.Max(1, code.Length),
                             "Unreachable code: this statement is never executed.");
                         continue;
