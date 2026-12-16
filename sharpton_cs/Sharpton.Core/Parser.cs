@@ -1316,6 +1316,14 @@ public static class SharpThonParser
         from ns in Parse.Regex(@"[A-Za-z_][A-Za-z0-9_.]*").Token()
         select $"using {ns};";
 
+    // Python scope declarations affect name binding in the type checker.
+    // They intentionally emit no C# statement.
+    public static readonly Parser<string> ScopeDeclaration =
+        from statement in Parse.Regex(
+            @"(?:global|nonlocal)\\s+[A-Za-z_][A-Za-z0-9_]*(?:\\s*,\\s*[A-Za-z_][A-Za-z0-9_]*)*\\s*;?"
+        )
+        select string.Empty;
+
     // Return
     public static readonly Parser<string> ReturnStatement =
         from ret in Parse.String("return").Token()
@@ -1468,6 +1476,7 @@ public static class SharpThonParser
         AttributeLine
             .Or(UsingStatement)
             .Or(ImportStatement)
+            .Or(ScopeDeclaration)
             .Or(AwaitGoStatement)
             .Or(AwaitStatement)
             .Or(GoStatement)
