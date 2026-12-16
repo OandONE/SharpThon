@@ -382,13 +382,13 @@ internal sealed class SharpThonTypeChecker
             var line = rawLine.Trim();
             var namespaceUsing = Regex.Match(
                 line,
-                @"^(?:global\\s+)?using\\s+(?<namespace>[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\s*;?$");
+                @"^(?:global\s+)?using\s+(?<namespace>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;?$");
             if (namespaceUsing.Success)
                 importedNamespaces.Add(namespaceUsing.Groups["namespace"].Value);
 
             var staticUsing = Regex.Match(
                 line,
-                @"^(?:global\\s+)?using\\s+static\\s+(?<type>[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\s*;?$");
+                @"^(?:global\s+)?using\s+static\s+(?<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;?$");
             if (staticUsing.Success)
                 staticUsingTypes.Add(staticUsing.Groups["type"].Value);
         }
