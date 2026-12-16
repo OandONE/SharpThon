@@ -271,6 +271,45 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task UnusedLocalVariable_IsMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def calculate() -> int:\n" +
+            "    result = 42\n" +
+            "    return 0\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Variable 'result' is never used", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Hint &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+    }
+
+    [Fact]
+    public async Task UsedLocalVariable_IsNotMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def calculate() -> int:\n" +
+            "    result = 42\n" +
+            "    return result\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'result' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UsedLoopTarget_IsNotMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def calculate(values: list) -> int:\n" +
+            "    for item in values:\n" +
+            "        Write(item)\n" +
+            "    return 0\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'item' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ParameterUsedOnlyAfterReturn_IsStillMarkedUnused()
     {
         var diagnostics = await AnalyzeSource(
