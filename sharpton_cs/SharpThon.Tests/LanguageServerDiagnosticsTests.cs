@@ -876,6 +876,36 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task BreakInLoopElse_IsReportedOutsideLoop()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def process(items: list) -> int:\n" +
+            "    for item in items:\n" +
+            "        pass\n" +
+            "    else:\n" +
+            "        break\n" +
+            "    return 0\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message == "Break statement is not within a loop.");
+    }
+
+    [Fact]
+    public async Task ContinueInLoopElse_IsReportedOutsideLoop()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def process(items: list) -> int:\n" +
+            "    for item in items:\n" +
+            "        pass\n" +
+            "    else:\n" +
+            "        continue\n" +
+            "    return 0\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message == "Continue statement is not within a loop.");
+    }
+
+    [Fact]
     public async Task NestedFunction_DoesNotInheritOuterLoopForBreak()
     {
         var diagnostics = await AnalyzeSource(
