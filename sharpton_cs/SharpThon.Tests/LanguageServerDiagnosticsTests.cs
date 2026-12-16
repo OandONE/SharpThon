@@ -265,6 +265,41 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task ModuleUnusedVariable_IsMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource("unused_value = 10\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Variable 'unused_value' is never used", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Hint &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+    }
+
+    [Fact]
+    public async Task ModuleVariableReadInsideFunction_IsNotMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource(
+            "value = 10\n" +
+            "def get_value() -> int:\n" +
+            "    return value\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ModuleVariableShadowedByParameter_RemainsUnused()
+    {
+        var diagnostics = await AnalyzeSource(
+            "value = 10\n" +
+            "def get_value(value: int) -> int:\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ModuleVariable_IsAvailableInsideFunction()
     {
         var diagnostics = await AnalyzeSource(
