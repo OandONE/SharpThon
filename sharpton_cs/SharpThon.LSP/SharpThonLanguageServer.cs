@@ -396,6 +396,7 @@ public sealed class SharpThonLanguageServer
             var code = uncommented.Trim();
             if (code.Length == 0 || code == "{" ||
                 code.StartsWith("import ", StringComparison.Ordinal) ||
+                code.StartsWith("from ", StringComparison.Ordinal) ||
                 Regex.IsMatch(code, @"^(?:global\s+)?using(?:\s|$)") ||
                 Regex.IsMatch(code, @"^require(?:\s|$)"))
                 continue;
