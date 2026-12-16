@@ -640,21 +640,22 @@ internal sealed class SharpThonTypeChecker
 
     private void CheckUnusedVariables()
     {
-        var processed = new HashSet<(int FunctionOffset, string Name)>();
+        var processed = new HashSet<(int ScopeOffset, string Name)>();
 
         foreach (var variable in variables.OrderBy(item => item.DeclarationOffset))
         {
             var function = FindContainingFunction(variable.DeclarationOffset);
-            if (function is null ||
+            if (function is not null &&
                 function.Parameters.Any(parameter => parameter.Name == variable.Name))
             {
                 continue;
             }
 
-            if (!processed.Add((function.DeclarationOffset, variable.Name)))
+            var scopeOffset = function?.DeclarationOffset ?? -1;
+            if (!processed.Add((scopeOffset, variable.Name)))
                 continue;
 
-            if (IsVariableUsedInFunction(function, variable.Name))
+            if (IsVariableUsedInScope(function, variable.Name))
                 continue;
 
             AddUnnecessaryDiagnostic(
@@ -664,11 +665,14 @@ internal sealed class SharpThonTypeChecker
         }
     }
 
-    private bool IsVariableUsedInFunction(FunctionInfo function, string variableName)
+    private bool IsVariableUsedInScope(FunctionInfo? function, string variableName)
     {
-        foreach (Match match in IdentifierToken.Matches(masked, function.BodyStart))
+        var scopeStart = function?.BodyStart ?? 0;
+        var scopeEnd = function?.BodyEnd ?? source.Length;
+
+        foreach (Match match in IdentifierToken.Matches(masked, scopeStart))
         {
-            if (match.Index >= function.BodyEnd)
+            if (match.Index >= scopeEnd)
                 break;
 
             if (!string.Equals(match.Value, variableName, StringComparison.Ordinal))
@@ -684,13 +688,14 @@ internal sealed class SharpThonTypeChecker
             if (!IsVariableReadAt(match))
                 continue;
 
-            // Respect nested-function shadowing while allowing closure captures.
+            // Resolve the read first so a shadowed name in a nested function
+            // does not make an outer variable appear to be used.
             var resolved = ResolveVariable(variableName, match.Index);
             if (resolved is null)
                 continue;
 
             var owner = FindContainingFunction(resolved.DeclarationOffset);
-            if (owner?.DeclarationOffset == function.DeclarationOffset)
+            if (owner?.DeclarationOffset == function?.DeclarationOffset)
                 return true;
         }
 
@@ -703,8 +708,11 @@ internal sealed class SharpThonTypeChecker
         var line = maskedLines[position.Line];
         var index = position.Character;
 
-        if (Regex.IsMatch(line, @"^\s*(?:global|nonlocal)\b"))
+        if (Regex.IsMatch(line, @"^\s*(?:global|nonlocal|import|from|require)\b") ||
+            Regex.IsMatch(line, @"^\s*(?:global\s+)?using\b"))
+        {
             return false;
+        }
 
         var forIn = Regex.Match(
             line,
