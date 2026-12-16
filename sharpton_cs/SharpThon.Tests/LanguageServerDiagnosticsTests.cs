@@ -227,6 +227,70 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task UnusedFromImport_IsMarkedUnnecessary()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(directory, "helper.spy"),
+                "def get_value() -> int:\n    return 42\n");
+            var sourceFile = Path.Combine(directory, "main.spy");
+            File.WriteAllText(sourceFile, "from helper import get_value\n");
+
+            var server = new SharpThonLanguageServer();
+            var diagnostics = await server.TextDocumentDiagnosticsAsync(
+                new TextDocumentIdentifier { Uri = new Uri(sourceFile) });
+
+            Assert.Contains(diagnostics, item =>
+                item.Message.Contains("Import 'get_value' is never used", StringComparison.Ordinal) &&
+                item.Severity == DiagnosticSeverity.Hint &&
+                item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public async Task UsedFromImport_IsNotMarkedUnnecessary()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(directory, "helper.spy"),
+                "def get_value() -> int:\n    return 42\n");
+            var sourceFile = Path.Combine(directory, "main.spy");
+            File.WriteAllText(
+                sourceFile,
+                "from helper import get_value\n" +
+                "Write(get_value())\n");
+
+            var server = new SharpThonLanguageServer();
+            var diagnostics = await server.TextDocumentDiagnosticsAsync(
+                new TextDocumentIdentifier { Uri = new Uri(sourceFile) });
+
+            Assert.DoesNotContain(diagnostics, item =>
+                item.Message.Contains("Import 'get_value' is never used", StringComparison.Ordinal));
+            Assert.DoesNotContain(diagnostics, item =>
+                item.Message == "SyntaxError: invalid syntax");
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public async Task MultiItemRequire_OnlyMarksUnusedLibraries()
+    {
+        var diagnostics = await AnalyzeSource(
+            "require os, time\n" +
+            "Write(os.getcwd())\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Import 'time' is never used", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Import 'os' is never used", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task RequireDirective_DoesNotProduceSyntaxError()
     {
         var diagnostics = await AnalyzeSource("require os\n");
