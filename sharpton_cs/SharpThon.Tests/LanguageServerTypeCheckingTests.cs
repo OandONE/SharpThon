@@ -383,6 +383,31 @@ public sealed class LanguageServerTypeCheckingTests
         Assert.Empty(diagnostics);
     }
 
+
+    [Fact]
+    public async Task TypedVariable_UsesStringLiteralForInitializerTypeCheck()
+    {
+        var diagnostics = await Analyze("count: int = \"not an integer\"\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("str", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task InferredStringVariable_UsesStringLiteralWhenPassedToFunction()
+    {
+        var diagnostics = await Analyze(
+            "message = \"hello\"\n" +
+            "def consume(value: int) -> None:\n" +
+            "    return None\n" +
+            "consume(message)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("str", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
     private static async Task<Diagnostic[]> Analyze(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();
