@@ -10,7 +10,8 @@ SharpThon language support for Visual Studio Code. The extension activates for
 ### Editor experience
 
 - TextMate syntax highlighting for language keywords, declarations, built-ins,
-  primitive types, strings, comments, operators, and numeric literals.
+  primitive types, strings (including f-string interpolation), comments, operators,
+  and numeric literals. Line comments use `#` by default; `//` remains supported.
 - Semantic highlighting for declared functions, parameters, variables, classes,
   interfaces, built-in types, and built-in functions.
 - Bracket matching, auto-closing pairs, indentation rules, and region folding.
@@ -19,8 +20,12 @@ SharpThon language support for Visual Studio Code. The extension activates for
 ### Language intelligence
 
 - Context-aware completion for keywords, declarations, built-ins, and type names.
-- Type-aware completion after parameter and variable annotations.
-- Hover information for declared symbols and built-in functions.
+- Import completion for sibling `.spy` modules and package folders, built-in
+  `require` libraries and their public members, and common .NET namespaces after `using`.
+- A completion action to add an inferred type annotation when an initializer's
+  return type is known (for example, `result = get_number()` → `result: int = get_number()`).
+- Hover information for signatures and triple-quoted docstrings on functions,
+  classes, and imported modules.
 - Signature help with parameter names and types.
 - Go to Definition, Find All References, and document highlights within the active document.
 - Rename unique function, class, and interface declarations within the active document.
@@ -110,7 +115,8 @@ SharpThon compiler/runtime version.
 ## Roadmap
 
 - Persistent workspace-wide and cross-file symbol indexing, including closed files.
-- Import-aware auto-import completion and import code actions.
+- Workspace-wide import resolution and auto-import code actions (current import
+  completion only scans sibling `.spy` modules and package folders).
 - More complete type inference, scopes, class members, and generic typing.
 - Scope-aware rename for local variables and parameters, plus additional refactorings.
 - Code actions and quick fixes.

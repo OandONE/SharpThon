@@ -1303,6 +1303,13 @@ public static class SharpThonParser
         from finallyKw in Parse.String("finally").Token()
         select "} finally {";
 
+    // Explicit .NET namespace import.
+    public static readonly Parser<string> UsingStatement =
+        from usingKw in Parse.String("using").Token()
+        from ns in Parse.Regex(@"[A-Za-z_][A-Za-z0-9_.]*").Token()
+        from terminator in Parse.Char(';').Token().Optional()
+        select $"using {ns};";
+
     // import to using
     public static readonly Parser<string> ImportStatement =
         from importKw in Parse.String("import").Token()
@@ -1459,6 +1466,7 @@ public static class SharpThonParser
     // Line
     public static readonly Parser<string> Line =
         AttributeLine
+            .Or(UsingStatement)
             .Or(ImportStatement)
             .Or(AwaitGoStatement)
             .Or(AwaitStatement)

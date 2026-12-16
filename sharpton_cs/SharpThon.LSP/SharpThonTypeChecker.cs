@@ -173,7 +173,8 @@ internal sealed class SharpThonTypeChecker
                 clean.StartsWith("return ", StringComparison.Ordinal) ||
                 clean.StartsWith("import ", StringComparison.Ordinal) ||
                 clean.StartsWith("from ", StringComparison.Ordinal) ||
-                clean.StartsWith("require ", StringComparison.Ordinal))
+                clean.StartsWith("require ", StringComparison.Ordinal) ||
+                clean.StartsWith("using ", StringComparison.Ordinal))
             {
                 offset += lines[lineNumber].Length + 1;
                 continue;

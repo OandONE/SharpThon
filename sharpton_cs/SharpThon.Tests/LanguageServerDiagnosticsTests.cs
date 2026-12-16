@@ -191,4 +191,85 @@ public sealed class LanguageServerDiagnosticsTests
         }
     }
 
+
+    [Fact]
+    public async Task MemberAssignment_AllowsSelfAttributeAssignment()
+    {
+        var diagnostics = await AnalyzeSource(
+            "class User:\n" +
+            "    def __init__(self, name: str):\n" +
+            "        self.name = name\n");
+
+        Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
+    public async Task RequireDirective_DoesNotProduceSyntaxError()
+    {
+        var diagnostics = await AnalyzeSource("require os\n");
+        Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
+    public async Task UsingDirective_DoesNotProduceSyntaxError()
+    {
+        var diagnostics = await AnalyzeSource("using System;\n");
+        Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
+    public async Task EmptyPythonicSuite_ReportsMissingIndentedBody()
+    {
+        var diagnostics = await AnalyzeSource("for item in range(8):\n    \n");
+        Assert.Contains(diagnostics, item => item.Message.Contains("expected an indented block", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CStyleLoopWithCommaSeparatorsAndColon_IsAccepted()
+    {
+        var diagnostics = await AnalyzeSource("for (index = 0, index < 10, index++):\n    Write(index)\n");
+        Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
+    }
+
+    private static async Task<Diagnostic[]> AnalyzeSource(string source)
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            File.WriteAllText(path, source);
+            var server = new SharpThonLanguageServer();
+            return await server.TextDocumentDiagnosticsAsync(
+                new TextDocumentIdentifier { Uri = new Uri(path) });
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+
+    [Fact]
+    public async Task FString_IsAcceptedByTheLanguageServer()
+    {
+        var diagnostics = await AnalyzeSource(
+            "value = 8\n" +
+            "Write(f\"value: {value}\")\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
+    public async Task PythonicInterfaceAndInheritanceSyntax_IsAccepted()
+    {
+        var diagnostics = await AnalyzeSource(
+            "interface dwsdm:\n" +
+            "    def h(self):\n" +
+            "        pass\n" +
+            "class k(dwsdm):\n" +
+            "    def h(self):\n" +
+            "        pass\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
 }

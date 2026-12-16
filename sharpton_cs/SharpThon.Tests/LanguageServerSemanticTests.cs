@@ -161,4 +161,171 @@ public sealed class LanguageServerSemanticTests
         }
         finally { CliTestSupport.DeleteDirectory(directory); }
     }
+
+    [Fact]
+    public async Task Completion_ImportContextOnlySuggestsLocalModules()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "helper.spy"), "value = 1\n");
+            var path = Path.Combine(directory, "main.spy");
+            var source = "import ";
+            File.WriteAllText(path, source);
+            var server = new SharpThonLanguageServer();
+            var items = await server.TextDocumentCompletionAsync(new CompletionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 0, Character = source.Length }
+            });
+            Assert.Contains(items.Items, item => item.Label == "helper");
+            Assert.DoesNotContain(items.Items, item => item.Label == "if" || item.Label == "for");
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public async Task Completion_RequireContextSuggestsOnlySupportedLibraries()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            var source = "require ";
+            File.WriteAllText(path, source);
+            var server = new SharpThonLanguageServer();
+            var items = await server.TextDocumentCompletionAsync(new CompletionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 0, Character = source.Length }
+            });
+            Assert.Contains(items.Items, item => item.Label == "os");
+            Assert.DoesNotContain(items.Items, item => item.Label == "if" || item.Label == "for");
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public async Task Completion_SuggestsReturnTypeAnnotationForFunctionCallAssignment()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            var source = "def get_number() -> int:\n    return 3\nresult = get_number()";
+            File.WriteAllText(path, source);
+            var server = new SharpThonLanguageServer();
+            var items = await server.TextDocumentCompletionAsync(new CompletionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 2, Character = "result = get_number()".Length }
+            });
+
+            var item = Assert.Single(items.Items, candidate =>
+                candidate.Label == "Add type annotation: result: int");
+            Assert.NotNull(item.TextEdit);
+            Assert.Equal("result: int = get_number()", item.TextEdit.NewText);
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public async Task Hover_IncludesFunctionDocstring()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            File.WriteAllText(path,
+                "def get_number() -> int:\n" +
+                "    \"\"\"Returns a sample number.\"\"\"\n" +
+                "    return 3\n");
+
+            var server = new SharpThonLanguageServer();
+            var hover = await server.TextDocumentHoverAsync(new TextDocumentPositionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 0, Character = 5 }
+            });
+
+            Assert.NotNull(hover);
+            var wrappedContents = hover!.Contents;
+            var innerContents = wrappedContents.GetType().GetProperty("Value")?.GetValue(wrappedContents) ?? wrappedContents;
+            var hoverText = innerContents.GetType().GetProperty("Value")?.GetValue(innerContents)?.ToString()
+                ?? innerContents.ToString()
+                ?? string.Empty;
+            Assert.Contains("Returns a sample number.", hoverText);
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+
+    [Fact]
+    public async Task Completion_RequireLibraryMemberSuggestsOsMembers()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            var source = "require os\nos.";
+            File.WriteAllText(path, source);
+            var server = new SharpThonLanguageServer();
+            var items = await server.TextDocumentCompletionAsync(new CompletionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 1, Character = 3 }
+            });
+
+            Assert.Contains(items.Items, item => item.Label == "getcwd");
+            Assert.Contains(items.Items, item => item.Label == "listdir");
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public async Task Completion_UsingSystemSuggestsSubNamespaces()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            var source = "using System.";
+            File.WriteAllText(path, source);
+            var server = new SharpThonLanguageServer();
+            var items = await server.TextDocumentCompletionAsync(new CompletionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 0, Character = source.Length }
+            });
+
+            Assert.Contains(items.Items, item => item.Label == "IO");
+            Assert.Contains(items.Items, item => item.Label == "Text");
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+
+    [Fact]
+    public async Task Completion_RequireNestedLibraryMemberSuggestsPathApi()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            var source = "require os\nos.path.";
+            File.WriteAllText(path, source);
+            var server = new SharpThonLanguageServer();
+            var items = await server.TextDocumentCompletionAsync(new CompletionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 1, Character = 8 }
+            });
+
+            Assert.Contains(items.Items, item => item.Label == "exists");
+            Assert.Contains(items.Items, item => item.Label == "join");
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+
 }

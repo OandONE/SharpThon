@@ -5423,6 +5423,21 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             return true;
         }
 
+        var cStyleForLoop = Regex.Match(
+            code,
+            @"^for\s*\(\s*(?<variable>[A-Za-z_]\w*)\s*=\s*(?<initial>[^,;]+?)\s*[,;]\s*(?<condition>[^,;]+?)\s*[,;]\s*(?<increment>.+?)\s*\)$"
+        );
+
+        if (cStyleForLoop.Success)
+        {
+            header =
+                $"for (int {cStyleForLoop.Groups["variable"].Value} = " +
+                $"{cStyleForLoop.Groups["initial"].Value.Trim()}; " +
+                $"{cStyleForLoop.Groups["condition"].Value.Trim()}; " +
+                $"{cStyleForLoop.Groups["increment"].Value.Trim()}) {{{suffix}";
+            return true;
+        }
+
         var forLoop = Regex.Match(
             code,
             @"^for\s+(?<variable>[A-Za-z_][A-Za-z0-9_]*)\s+in\s+(?<expression>.+)$"

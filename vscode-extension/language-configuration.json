@@ -1,15 +1,80 @@
 {
-  "comments": { "lineComment": "//" },
-  "brackets": [["{", "}"], ["(", ")"], ["[", "]"]],
+  "comments": {
+    "lineComment": "//"
+  },
+  "brackets": [
+    [
+      "{",
+      "}"
+    ],
+    [
+      "(",
+      ")"
+    ],
+    [
+      "[",
+      "]"
+    ]
+  ],
   "autoClosingPairs": [
-    { "open": "{", "close": "}" },
-    { "open": "(", "close": ")" },
-    { "open": "[", "close": "]" },
-    { "open": "\"", "close": "\"" },
-    { "open": "'", "close": "'" }
+    {
+      "open": "{",
+      "close": "}"
+    },
+    {
+      "open": "(",
+      "close": ")"
+    },
+    {
+      "open": "[",
+      "close": "]"
+    },
+    {
+      "open": "\"",
+      "close": "\""
+    },
+    {
+      "open": "'",
+      "close": "'"
+    },
+    {
+      "open": "f\"",
+      "close": "\"",
+      "notIn": [
+        "string",
+        "comment"
+      ]
+    },
+    {
+      "open": "F\"",
+      "close": "\"",
+      "notIn": [
+        "string",
+        "comment"
+      ]
+    }
   ],
   "surroundingPairs": [
-    ["{", "}"], ["(", ")"], ["[", "]"], ["\"", "\""], ["'", "'"]
+    [
+      "{",
+      "}"
+    ],
+    [
+      "(",
+      ")"
+    ],
+    [
+      "[",
+      "]"
+    ],
+    [
+      "\"",
+      "\""
+    ],
+    [
+      "'",
+      "'"
+    ]
   ],
   "folding": {
     "markers": {
@@ -20,5 +85,34 @@
   "indentationRules": {
     "increaseIndentPattern": "^.*(?:\\{|:\\s*)\\s*(?://.*)?$",
     "decreaseIndentPattern": "^\\s*\\}"
-  }
+  },
+  "offSide": true,
+  "onEnterRules": [
+    {
+      "beforeText": "^\\s*(?:(?:public|private|protected|static|async)\\s+)*(?:def\\s+[^:]+|class\\s+[^:]+|interface\\s+[^:]+|if\\s+.+|elif\\s+.+|else|for\\s+.+|while\\s+.+|try|except(?:\\s+.+)?|finally):\\s*(?:#.*|//.*)?$",
+      "action": {
+        "indent": "indent"
+      }
+    },
+    {
+      "beforeText": "^\\s*#.*\\S$",
+      "action": {
+        "indent": "none",
+        "appendText": "# "
+      }
+    },
+    {
+      "beforeText": "^\\s*//.*\\S$",
+      "action": {
+        "indent": "none",
+        "appendText": "// "
+      }
+    },
+    {
+      "beforeText": "^\\s*\\}",
+      "action": {
+        "indent": "outdent"
+      }
+    }
+  ]
 }

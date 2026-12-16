@@ -3,47 +3,116 @@
   "name": "SharpThon",
   "scopeName": "source.sharpthon",
   "patterns": [
-    { "include": "#comments" }, { "include": "#strings" },
-    { "include": "#function-declarations" }, { "include": "#type-declarations" },
-    { "include": "#keywords" }, { "include": "#constants" },
-    { "include": "#types" }, { "include": "#builtin-functions" },
-    { "include": "#function-calls" }, { "include": "#numbers" },
-    { "include": "#operators" }, { "include": "#punctuation" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#f-strings"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#function-declarations"
+    },
+    {
+      "include": "#parameter-declarations"
+    },
+    {
+      "include": "#type-declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#builtin-functions"
+    },
+    {
+      "include": "#function-calls"
+    },
+    {
+      "include": "#identifiers"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
   ],
   "repository": {
     "comments": {
       "patterns": [
-        { "name": "comment.line.number-sign.sharpthon", "match": "#.*$" },
-        { "name": "comment.line.double-slash.sharpthon", "match": "//.*$" }
+        {
+          "name": "comment.line.number-sign.sharpthon",
+          "match": "#.*$"
+        },
+        {
+          "name": "comment.line.double-slash.sharpthon",
+          "match": "//.*$"
+        }
       ]
     },
     "strings": {
       "patterns": [
-        { "name": "string.quoted.triple.double.sharpthon", "begin": "\"\"\"", "end": "\"\"\"" },
-        { "name": "string.quoted.triple.single.sharpthon", "begin": "'''", "end": "'''" },
-        { "name": "string.quoted.double.sharpthon", "begin": "\"", "end": "\"" },
-        { "name": "string.quoted.single.sharpthon", "begin": "'", "end": "'" }
+        {
+          "name": "string.quoted.triple.double.sharpthon",
+          "begin": "\"\"\"",
+          "end": "\"\"\""
+        },
+        {
+          "name": "string.quoted.triple.single.sharpthon",
+          "begin": "'''",
+          "end": "'''"
+        },
+        {
+          "name": "string.quoted.double.sharpthon",
+          "begin": "\"",
+          "end": "\""
+        },
+        {
+          "name": "string.quoted.single.sharpthon",
+          "begin": "'",
+          "end": "'"
+        }
       ]
     },
     "function-declarations": {
       "name": "meta.function.definition.sharpthon",
       "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
-        "1": { "name": "storage.type.function.sharpthon" },
-        "2": { "name": "entity.name.function.sharpthon" }
+        "1": {
+          "name": "storage.type.function.sharpthon"
+        },
+        "2": {
+          "name": "entity.name.function.sharpthon"
+        }
       }
     },
     "type-declarations": {
       "name": "meta.type.declaration.sharpthon",
       "match": "\\b(class|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
-        "1": { "name": "storage.type.sharpthon" },
-        "2": { "name": "entity.name.type.sharpthon" }
+        "1": {
+          "name": "storage.type.sharpthon"
+        },
+        "2": {
+          "name": "entity.name.type.sharpthon"
+        }
       }
     },
     "keywords": {
       "name": "keyword.control.sharpthon",
-      "match": "\\b(async|await|break|case|catch|continue|elif|else|except|finally|for|from|go|if|in|is|not|or|and|pass|raise|return|try|while|yield|import|require|as|with|new|this|super)\\b"
+      "match": "\\b(as|async|await|break|case|catch|class|continue|def|elif|else|except|finally|for|from|go|if|in|interface|is|new|not|or|and|pass|raise|return|try|while|yield|import|require|using|public|private|protected|static|with|this|super)\\b"
     },
     "constants": {
       "name": "constant.language.sharpthon",
@@ -63,8 +132,14 @@
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.float.sharpthon", "match": "\\b\\d+\\.\\d+([eE][+-]?\\d+)?[fFdD]?\\b" },
-        { "name": "constant.numeric.integer.sharpthon", "match": "\\b0[xX][0-9A-Fa-f]+\\b|\\b\\d+\\b" }
+        {
+          "name": "constant.numeric.float.sharpthon",
+          "match": "\\b\\d+\\.\\d+([eE][+-]?\\d+)?[fFdD]?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.sharpthon",
+          "match": "\\b0[xX][0-9A-Fa-f]+\\b|\\b\\d+\\b"
+        }
       ]
     },
     "operators": {
@@ -73,10 +148,80 @@
     },
     "punctuation": {
       "patterns": [
-        { "name": "punctuation.section.block.begin.sharpthon", "match": "\\{" },
-        { "name": "punctuation.section.block.end.sharpthon", "match": "\\}" },
-        { "name": "punctuation.separator.sharpthon", "match": "[,.;:]" }
+        {
+          "name": "punctuation.section.block.begin.sharpthon",
+          "match": "\\{"
+        },
+        {
+          "name": "punctuation.section.block.end.sharpthon",
+          "match": "\\}"
+        },
+        {
+          "name": "punctuation.separator.sharpthon",
+          "match": "[,.;:]"
+        }
       ]
+    },
+    "f-strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.sharpthon",
+          "begin": "([fF])(\")",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.sharpthon"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.sharpthon"
+            }
+          },
+          "end": "\"",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.sharpthon"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.sharpthon",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.interpolation.sharpthon",
+              "begin": "\\{",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.sharpthon"
+                }
+              },
+              "end": "\\}",
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.sharpthon"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "identifiers": {
+      "name": "variable.other.sharpthon",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+    },
+    "parameter-declarations": {
+      "name": "meta.function.parameters.sharpthon",
+      "match": "(?<=\\()\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?::|=|,|\\)))",
+      "captures": {
+        "1": {
+          "name": "variable.parameter.sharpthon"
+        }
+      }
     }
   }
 }

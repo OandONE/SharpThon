@@ -426,4 +426,18 @@ public sealed class LanguageServerTypeCheckingTests
             CliTestSupport.DeleteDirectory(directory);
         }
     }
+
+    [Fact]
+    public async Task InferredVariable_ReassignmentRejectsStringAfterInteger()
+    {
+        var diagnostics = await Analyze(
+            "value = 10\n" +
+            "value = \"Hello\"\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("str", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+
 }

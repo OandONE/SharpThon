@@ -29,7 +29,10 @@ public sealed class SharpThonLanguageServer
                     Change = TextDocumentSyncKind.Full
                 },
                 HoverProvider = true,
-                CompletionProvider = new CompletionOptions(),
+                CompletionProvider = new CompletionOptions
+                {
+                    TriggerCharacters = new[] { ".", " ", ")" }
+                },
                 DefinitionProvider = true,
                 ReferencesProvider = true,
                 DocumentHighlightProvider = true,
@@ -339,7 +342,13 @@ public sealed class SharpThonLanguageServer
         {
             var uncommented = StripComment(lines[i]);
             var code = uncommented.Trim();
-            if (code.Length == 0 || code == "{" || code.StartsWith("import "))
+            if (code.Length == 0 || code == "{" ||
+                code.StartsWith("import ", StringComparison.Ordinal) ||
+                code.StartsWith("require ", StringComparison.Ordinal) ||
+                Regex.IsMatch(code, @"^using\s+[A-Za-z_][A-Za-z0-9_.]*(?:\s*;)?$"))
+                continue;
+
+            if (IsMemberAssignmentStatement(code))
                 continue;
 
             // Python-style suites are normalized by the transpiler before
@@ -368,6 +377,7 @@ public sealed class SharpThonLanguageServer
         }
 
         diagnostics.AddRange(new SharpThonTypeChecker(text, documentUri).Analyze());
+        diagnostics.AddRange(FindEmptyPythonicSuites(lines));
         return diagnostics.ToArray();
     }
 
@@ -426,12 +436,52 @@ public sealed class SharpThonLanguageServer
         return false;
     }
 
+    private static bool IsMemberAssignmentStatement(string code) =>
+        Regex.IsMatch(
+            code,
+            @"^(?:self|this|[A-Za-z_]\w*)(?:\s*(?:\.\s*[A-Za-z_]\w*|\[[^\]\r\n]+\]))+\s*(?:=|\+=|-=|\*=|/=|%=)\s*.+$");
+
+    private static IEnumerable<Diagnostic> FindEmptyPythonicSuites(IReadOnlyList<string> lines)
+    {
+        var diagnostics = new List<Diagnostic>();
+        for (var index = 0; index < lines.Count; index++)
+        {
+            var code = StripComment(lines[index]).TrimEnd();
+            if (!IsPythonicBlockHeader(code))
+                continue;
+
+            var indent = lines[index].Length - lines[index].TrimStart().Length;
+            var hasBody = false;
+            for (var next = index + 1; next < lines.Count; next++)
+            {
+                var nextCode = StripComment(lines[next]).Trim();
+                if (nextCode.Length == 0)
+                    continue;
+
+                var nextIndent = lines[next].Length - lines[next].TrimStart().Length;
+                hasBody = nextIndent > indent;
+                break;
+            }
+
+            if (!hasBody)
+            {
+                var colon = code.LastIndexOf(':');
+                diagnostics.Add(CreateDiagnostic(
+                    index, Math.Max(0, colon),
+                    "IndentationError: expected an indented block after this statement."));
+            }
+        }
+
+        return diagnostics;
+    }
+
     private static bool IsPythonicBlockHeader(string code)
     {
         if (!code.EndsWith(':'))
             return false;
 
-        return Regex.IsMatch(code, @"^(?:if|elif|while)\s+.+:$") ||
+        return Regex.IsMatch(code, @"^for\s*\(\s*[A-Za-z_]\w*\s*=\s*[^,;]+[,;].+[,;].+\)\s*:$") ||
+               Regex.IsMatch(code, @"^(?:if|elif|while)\s+.+:$") ||
                Regex.IsMatch(code, @"^(?:else|try|finally):$") ||
                Regex.IsMatch(code, @"^(?:async\s+)?for\s+\w+\s+in\s+.+:$") ||
                Regex.IsMatch(
