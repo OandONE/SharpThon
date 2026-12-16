@@ -539,6 +539,45 @@ public sealed class LanguageServerDiagnosticsTests
     }
 
     [Fact]
+    public async Task GlobalAssignment_UsesModuleScope()
+    {
+        var diagnostics = await AnalyzeSource(
+            "value = 1\n" +
+            "def update() -> int:\n" +
+            "    global value\n" +
+            "    value = 2\n" +
+            "    return value\n" +
+            "update()\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'value' is not defined", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
+    public async Task NonlocalAssignment_UsesEnclosingFunctionScope()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def outer() -> int:\n" +
+            "    value = 1\n" +
+            "    def inner() -> int:\n" +
+            "        nonlocal value\n" +
+            "        value = 2\n" +
+            "        return value\n" +
+            "    return inner()\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Name 'value' is not defined", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'value' is never used", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+    }
+
+    [Fact]
     public async Task UnusedLocalVariable_IsMarkedUnnecessary()
     {
         var diagnostics = await AnalyzeSource(
