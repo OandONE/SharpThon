@@ -1279,7 +1279,8 @@ internal sealed class SharpThonTypeChecker
     private bool AnalyzeFlowSuite(
         IReadOnlyList<FlowLine> bodyLines,
         ref int index,
-        int suiteIndent)
+        int suiteIndent,
+        bool withinLoop = false)
     {
         var terminated = false;
 
@@ -1307,7 +1308,7 @@ internal sealed class SharpThonTypeChecker
 
             if (IsIfHeader(line.Code))
             {
-                if (AnalyzeIfChain(bodyLines, ref index, suiteIndent))
+                if (AnalyzeIfChain(bodyLines, ref index, suiteIndent, withinLoop))
                     terminated = true;
                 continue;
             }
@@ -1320,16 +1321,30 @@ internal sealed class SharpThonTypeChecker
                     bodyLines[index].Indent > line.Indent)
                 {
                     var childIndent = bodyLines[index].Indent;
-                    // A return inside a loop, try block, or nested function
-                    // does not necessarily terminate the containing suite.
-                    _ = AnalyzeFlowSuite(bodyLines, ref index, childIndent);
+                    var isNestedFunction =
+                        line.Code.StartsWith("def ", StringComparison.Ordinal) ||
+                        line.Code.StartsWith("class ", StringComparison.Ordinal) ||
+                        line.Code.StartsWith("interface ", StringComparison.Ordinal);
+                    var childWithinLoop = !isNestedFunction &&
+                                          (withinLoop || IsLoopHeader(line.Code));
+
+                    // Loop exits terminate the current loop suite, but not the
+                    // containing function. Return/raise can terminate a branch.
+                    _ = AnalyzeFlowSuite(
+                        bodyLines,
+                        ref index,
+                        childIndent,
+                        childWithinLoop);
                 }
 
                 continue;
             }
 
-            if (Regex.IsMatch(line.Code, @"^(?:return|raise|throw)\b"))
+            if (Regex.IsMatch(line.Code, @"^(?:return|raise|throw)\b") ||
+                (withinLoop && Regex.IsMatch(line.Code, @"^(?:break|continue)\b")))
+            {
                 terminated = true;
+            }
         }
 
         return terminated;
@@ -1338,7 +1353,8 @@ internal sealed class SharpThonTypeChecker
     private bool AnalyzeIfChain(
         IReadOnlyList<FlowLine> bodyLines,
         ref int index,
-        int headerIndent)
+        int headerIndent,
+        bool withinLoop)
     {
         var hasElse = false;
         var everyBranchTerminates = true;
@@ -1367,7 +1383,8 @@ internal sealed class SharpThonTypeChecker
                 branchTerminates = AnalyzeFlowSuite(
                     bodyLines,
                     ref index,
-                    branchIndent);
+                    branchIndent,
+                    withinLoop);
             }
 
             everyBranchTerminates &= branchTerminates;
@@ -1391,6 +1408,9 @@ internal sealed class SharpThonTypeChecker
 
     private static bool IsIfAlternativeHeader(string code) =>
         Regex.IsMatch(code, @"^(?:elif\b.+|else)\s*:\s*$");
+
+    private static bool IsLoopHeader(string code) =>
+        Regex.IsMatch(code, @"^(?:async\s+)?(?:for|while)\b.+:\s*$");
 
     private static bool IsFlowBlockHeader(string code) =>
         Regex.IsMatch(code, @"^(?:async\s+)?(?:for|while|with)\b.+:\s*$") ||
