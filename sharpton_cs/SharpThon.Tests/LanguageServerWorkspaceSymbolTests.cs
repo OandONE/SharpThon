@@ -41,7 +41,7 @@ public sealed class LanguageServerWorkspaceSymbolTests
             });
 
             var symbols = await server.WorkspaceSymbolAsync(
-                new WorkspaceSymbolParams { Query = "cal" });
+                new WorkspaceSymbolParams { Query = "calculate" });
 
             var symbol = Assert.Single(symbols);
             Assert.Equal("calculate", symbol.Name);

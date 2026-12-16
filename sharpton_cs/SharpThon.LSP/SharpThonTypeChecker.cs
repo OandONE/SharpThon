@@ -187,6 +187,8 @@ internal sealed class SharpThonTypeChecker
                 var explicitType = match.Groups["type"].Success
                     ? NormalizeType(match.Groups["type"].Value)
                     : null;
+                if (explicitType == "var")
+                    explicitType = null;
                 var type = explicitType ?? InferExpressionType(initializer, valueOffset);
                 var scope = FindContainingFunction(offset);
 
@@ -746,7 +748,7 @@ internal sealed class SharpThonTypeChecker
 
     private static bool IsUnknown(string type) =>
         string.IsNullOrWhiteSpace(type) ||
-        type is "unknown" or "dynamic" or "Any" or "any" or "object";
+        type is "unknown" or "dynamic" or "Any" or "any" or "object" or "var";
 
     private static bool IsAssignable(string expectedType, string actualType)
     {
