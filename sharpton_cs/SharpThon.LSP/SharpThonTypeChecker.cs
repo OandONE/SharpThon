@@ -274,45 +274,129 @@ internal sealed class SharpThonTypeChecker
             if (close < 0)
                 continue;
 
-            var arguments = SplitTopLevel(open + 1, close, ',')
+            var segments = SplitTopLevel(open + 1, close, ',')
                 .Where(segment => source[segment.Start..segment.End].Trim().Length > 0)
                 .ToArray();
 
-            var required = function.Parameters.Count(parameter => !parameter.HasDefault);
-            if (arguments.Length < required || arguments.Length > function.Parameters.Count)
-            {
-                var expected = required == function.Parameters.Count
-                    ? function.Parameters.Count.ToString()
-                    : $"between {required} and {function.Parameters.Count}";
+            var assigned = new HashSet<int>();
+            var positionalIndex = 0;
+            var sawNamedArgument = false;
+            var hasTooManyPositionals = false;
 
-                AddDiagnostic(
-                    callOffset,
-                    name.Length,
-                    $"Function '{name}' expects {expected} argument(s), but {arguments.Length} were provided.");
-            }
-
-            for (var index = 0; index < Math.Min(arguments.Length, function.Parameters.Count); index++)
+            foreach (var segment in segments)
             {
-                var segment = arguments[index];
                 var raw = source[segment.Start..segment.End];
-                var expression = raw.Trim();
+                var maskedRaw = masked[segment.Start..segment.End];
+                var named = Regex.Match(
+                    maskedRaw,
+                    @"^\s*(?<name>[A-Za-z_]\w*)\s*=(?!=|>)");
+
+                int parameterIndex;
+                string expression;
+                int expressionOffset;
+
+                if (named.Success)
+                {
+                    sawNamedArgument = true;
+                    var argumentName = named.Groups["name"].Value;
+                    parameterIndex = -1;
+
+                    for (var index = 0; index < function.Parameters.Count; index++)
+                    {
+                        if (function.Parameters[index].Name == argumentName)
+                        {
+                            parameterIndex = index;
+                            break;
+                        }
+                    }
+
+                    if (parameterIndex < 0)
+                    {
+                        AddDiagnostic(
+                            segment.Start + named.Groups["name"].Index,
+                            argumentName.Length,
+                            $"Function '{name}' has no parameter named '{argumentName}'.");
+                        continue;
+                    }
+
+                    if (!assigned.Add(parameterIndex))
+                    {
+                        AddDiagnostic(
+                            segment.Start + named.Groups["name"].Index,
+                            argumentName.Length,
+                            $"Parameter '{argumentName}' is provided more than once in call to '{name}'.");
+                        continue;
+                    }
+
+                    var equals = maskedRaw.IndexOf('=');
+                    expression = raw[(equals + 1)..].Trim();
+                    expressionOffset = segment.Start + equals + 1 +
+                        raw[(equals + 1)..].Length -
+                        raw[(equals + 1)..].TrimStart().Length;
+                }
+                else
+                {
+                    if (sawNamedArgument)
+                    {
+                        AddDiagnostic(
+                            segment.Start,
+                            Math.Max(1, raw.Trim().Length),
+                            $"Positional argument cannot follow a named argument in call to '{name}'.");
+                        continue;
+                    }
+
+                    while (assigned.Contains(positionalIndex))
+                        positionalIndex++;
+
+                    parameterIndex = positionalIndex++;
+                    if (parameterIndex >= function.Parameters.Count)
+                    {
+                        hasTooManyPositionals = true;
+                        continue;
+                    }
+
+                    assigned.Add(parameterIndex);
+                    expression = raw.Trim();
+                    expressionOffset = segment.Start + raw.Length - raw.TrimStart().Length;
+                }
+
                 if (expression.Length == 0)
                     continue;
 
-                var expected = function.Parameters[index].Type;
-                if (IsUnknown(expected))
+                var parameter = function.Parameters[parameterIndex];
+                if (IsUnknown(parameter.Type))
                     continue;
 
-                var start = segment.Start + raw.Length - raw.TrimStart().Length;
-                var actual = InferExpressionType(expression, start);
-
-                if (!IsAssignable(expected, actual))
+                var actual = InferExpressionType(expression, expressionOffset);
+                if (!IsAssignable(parameter.Type, actual))
                 {
                     AddDiagnostic(
-                        start,
+                        expressionOffset,
                         expression.Length,
-                        $"Argument of type '{actual}' cannot be assigned to parameter '{function.Parameters[index].Name}' of type '{expected}' in function '{name}'.");
+                        $"Argument of type '{actual}' cannot be assigned to parameter '{parameter.Name}' of type '{parameter.Type}' in function '{name}'.");
                 }
+            }
+
+            var missing = function.Parameters
+                .Select((parameter, index) => (parameter, index))
+                .Where(item => !item.parameter.HasDefault && !assigned.Contains(item.index))
+                .Select(item => item.parameter.Name)
+                .ToArray();
+
+            if (missing.Length > 0)
+            {
+                AddDiagnostic(
+                    callOffset,
+                    name.Length,
+                    $"Function '{name}' is missing required argument(s): {string.Join(", ", missing)}.");
+            }
+
+            if (hasTooManyPositionals)
+            {
+                AddDiagnostic(
+                    callOffset,
+                    name.Length,
+                    $"Function '{name}' accepts at most {function.Parameters.Count} argument(s), but too many positional arguments were provided.");
             }
         }
     }
@@ -585,6 +669,22 @@ internal sealed class SharpThonTypeChecker
 
         if (IsUnknown(expected) || IsUnknown(actual))
             return true;
+
+        // A value can be assigned to a union when at least one branch accepts it.
+        if (expected.Contains('|', StringComparison.Ordinal))
+        {
+            return expected
+                .Split('|', StringSplitOptions.RemoveEmptyEntries)
+                .Any(candidate => IsAssignable(candidate, actual));
+        }
+
+        // A union-valued expression is safe only when every possible branch fits.
+        if (actual.Contains('|', StringComparison.Ordinal))
+        {
+            return actual
+                .Split('|', StringSplitOptions.RemoveEmptyEntries)
+                .All(candidate => IsAssignable(expected, candidate));
+        }
 
         if (actual == "None")
             return expected is "None" or "null" ||

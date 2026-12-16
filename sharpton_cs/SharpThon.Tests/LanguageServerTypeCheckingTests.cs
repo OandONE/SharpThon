@@ -158,6 +158,79 @@ public sealed class LanguageServerTypeCheckingTests
         Assert.Empty(diagnostics);
     }
 
+
+    [Fact]
+    public async Task FunctionCall_MapsNamedArgumentsByParameterName()
+    {
+        var diagnostics = await Analyze(
+            "def send(message: str, count: int) -> None:\n" +
+            "    return None\n" +
+            "send(count=3, message=\"hello\")\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task FunctionCall_ReportsWrongTypeForNamedArgument()
+    {
+        var diagnostics = await Analyze(
+            "def send(message: str, count: int) -> None:\n" +
+            "    return None\n" +
+            "send(count=False, message=\"hello\")\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("count", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionCall_ReportsUnknownNamedArgument()
+    {
+        var diagnostics = await Analyze(
+            "def send(message: str) -> None:\n" +
+            "    return None\n" +
+            "send(text=\"hello\")\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("no parameter named 'text'", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionCall_ReportsMissingNamedRequiredArgument()
+    {
+        var diagnostics = await Analyze(
+            "def send(message: str, count: int = 1) -> None:\n" +
+            "    return None\n" +
+            "send(count=2)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("message", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task FunctionCall_AllowsNullableUnionToAcceptNone()
+    {
+        var diagnostics = await Analyze(
+            "def set_value(value: int | None) -> None:\n" +
+            "    return None\n" +
+            "set_value(None)\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task FunctionCall_RejectsValueOutsideUnion()
+    {
+        var diagnostics = await Analyze(
+            "def set_value(value: int | str) -> None:\n" +
+            "    return None\n" +
+            "set_value(False)\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("bool", diagnostic.Message);
+        Assert.Contains("int | str", diagnostic.Message);
+    }
+
     private static async Task<Diagnostic[]> Analyze(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

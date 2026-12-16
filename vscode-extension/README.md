@@ -29,7 +29,9 @@ SharpThon language support for Visual Studio Code. The extension activates for
 
 The current checker reports common, confidently detectable issues:
 
-- Passing an incompatible argument type to a typed function parameter.
+- Passing an incompatible positional or named argument to a typed function parameter.
+- Unknown, duplicated, missing, and excess function arguments.
+- Assignability against simple union types such as `int | str` and `int | None`.
 - Missing or extra required function arguments.
 - Assigning an incompatible initializer to an explicitly typed variable.
 - Using a default parameter value that conflicts with its annotation.
