@@ -67,6 +67,7 @@ internal sealed class SharpThonTypeChecker
         IndexFunctions();
         IndexScopeDeclarations();
         IndexVariables();
+        ApplyDeclaredVariableScopes();
         IndexControlFlowVariables();
         IndexKnownIdentifiers();
         IndexImports();
@@ -74,6 +75,7 @@ internal sealed class SharpThonTypeChecker
 
     public Diagnostic[] Analyze()
     {
+        CheckInvalidScopeDeclarations();
         CheckParameterDefaults();
         CheckVariableInitializers();
         CheckVariableReassignments();
@@ -189,6 +191,47 @@ internal sealed class SharpThonTypeChecker
             values.Add(name);
     }
 
+    private FunctionInfo? FindNonlocalBindingFunction(FunctionInfo function, string name)
+    {
+        var parent = FindContainingFunction(function.DeclarationOffset);
+
+        while (parent is not null)
+        {
+            if (globalDeclarations.TryGetValue(parent.DeclarationOffset, out var globals) &&
+                globals.Contains(name))
+            {
+                return null;
+            }
+
+            // A parent that already declares the name nonlocal forwards the
+            // binding request to its own enclosing function.
+            if (nonlocalDeclarations.TryGetValue(parent.DeclarationOffset, out var nonlocals) &&
+                nonlocals.Contains(name))
+            {
+                parent = FindContainingFunction(parent.DeclarationOffset);
+                continue;
+            }
+
+            if (parent.Parameters.Any(parameter => parameter.Name == name))
+                return parent;
+
+            // Search all indexed declarations, not just declarations that
+            // precede the nested function. Python determines local bindings
+            // for the whole function body.
+            if (variables.Any(variable =>
+                    variable.Name == name &&
+                    FindContainingFunction(variable.DeclarationOffset)?.DeclarationOffset ==
+                        parent.DeclarationOffset))
+            {
+                return parent;
+            }
+
+            parent = FindContainingFunction(parent.DeclarationOffset);
+        }
+
+        return null;
+    }
+
     private (int ScopeStart, int ScopeEnd) GetVariableScope(
         FunctionInfo? function,
         string name)
@@ -205,25 +248,95 @@ internal sealed class SharpThonTypeChecker
         if (nonlocalDeclarations.TryGetValue(function.DeclarationOffset, out var nonlocals) &&
             nonlocals.Contains(name))
         {
-            var parent = FindContainingFunction(function.DeclarationOffset);
-            while (parent is not null)
-            {
-                var hasBinding = variables.Any(variable =>
-                    variable.Name == name &&
-                    variable.ScopeStart <= function.DeclarationOffset &&
-                    function.DeclarationOffset < variable.ScopeEnd &&
-                    (variable.ScopeStart == parent.BodyStart ||
-                     variable.ScopeStart == parent.DeclarationOffset));
-
-                if (hasBinding)
-                    return (parent.BodyStart, parent.BodyEnd);
-
-                parent = FindContainingFunction(parent.DeclarationOffset);
-            }
+            var binding = FindNonlocalBindingFunction(function, name);
+            if (binding is not null)
+                return (binding.BodyStart, binding.BodyEnd);
         }
 
         return (function.BodyStart, function.BodyEnd);
     }
+
+    private void ApplyDeclaredVariableScopes()
+    {
+        for (var index = 0; index < variables.Count; index++)
+        {
+            var variable = variables[index];
+            var function = FindContainingFunction(variable.DeclarationOffset);
+            if (function is null)
+                continue;
+
+            var (scopeStart, scopeEnd) = GetVariableScope(function, variable.Name);
+            variables[index] = variable with
+            {
+                ScopeStart = scopeStart,
+                ScopeEnd = scopeEnd
+            };
+        }
+    }
+
+    private void CheckInvalidScopeDeclarations()
+    {
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
+        {
+            var function = FindContainingFunction(offset);
+            if (function is not null)
+            {
+                var line = maskedLines[lineNumber];
+                var global = Regex.Match(
+                    line,
+                    @"^\\s*global\\s+(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+                var nonlocal = Regex.Match(
+                    line,
+                    @"^\\s*nonlocal\\s+(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+
+                if (global.Success && nonlocalDeclarations.TryGetValue(function.DeclarationOffset, out var declaredNonlocals))
+                {
+                    foreach (var name in global.Groups["names"].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        if (declaredNonlocals.Contains(name))
+                            AddScopeDeclarationDiagnostic(offset + global.Groups["names"].Index, name,
+                                $"Name '{name}' cannot be both global and nonlocal.");
+                    }
+                }
+
+                if (nonlocal.Success)
+                {
+                    var searchOffset = nonlocal.Groups["names"].Index;
+                    foreach (var name in nonlocal.Groups["names"].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        var nameIndex = line.IndexOf(name, searchOffset, StringComparison.Ordinal);
+                        if (nameIndex < 0)
+                            continue;
+                        searchOffset = nameIndex + name.Length;
+
+                        if (function.Parameters.Any(parameter => parameter.Name == name))
+                        {
+                            AddScopeDeclarationDiagnostic(
+                                offset + nameIndex,
+                                name,
+                                $"Parameter '{name}' cannot be declared nonlocal.");
+                            continue;
+                        }
+
+                        if (FindNonlocalBindingFunction(function, name) is null)
+                        {
+                            AddScopeDeclarationDiagnostic(
+                                offset + nameIndex,
+                                name,
+                                $"No binding for nonlocal '{name}' found in an enclosing function.");
+                        }
+                    }
+                }
+            }
+
+            offset += lines[lineNumber].Length + 1;
+        }
+    }
+
+    private void AddScopeDeclarationDiagnostic(int offset, string name, string message) =>
+        AddDiagnostic(offset, name.Length, message);
 
     private IReadOnlyList<ParameterInfo> ParseParameters(int start, int end)
     {
