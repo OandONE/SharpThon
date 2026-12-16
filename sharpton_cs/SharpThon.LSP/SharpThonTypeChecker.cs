@@ -559,67 +559,25 @@ internal sealed class SharpThonTypeChecker
     private string? InferArithmeticExpressionType(string expression, int offset)
     {
         var clean = MaskCommentsAndStrings(expression);
-        var round = 0;
-        var square = 0;
-        var curly = 0;
-        var split = -1;
-        var operation = '\0';
+        var match = Regex.Match(
+            clean,
+            @"^(?<left>.+?)\s*(?<operator>[+-])\s*(?<right>.+)$");
 
-        // Split on the lowest-precedence arithmetic operator first.
-        for (var index = clean.Length - 1; index >= 0; index--)
+        if (!match.Success)
         {
-            var current = clean[index];
-
-            if (current == ')') { round++; continue; }
-            if (current == '(') { round = Math.Max(0, round - 1); continue; }
-            if (current == ']') { square++; continue; }
-            if (current == '[') { square = Math.Max(0, square - 1); continue; }
-            if (current == '}') { curly++; continue; }
-            if (current == '{') { curly = Math.Max(0, curly - 1); continue; }
-            if (round + square + curly != 0)
-                continue;
-
-            if (current is '+' or '-')
-            {
-                if (index == 0 || clean[index - 1] is '(' or '[' or '{' or ',' or ':' or '+' or '-' or '*' or '/' or '%')
-                    continue;
-
-                split = index;
-                operation = current;
-                break;
-            }
+            match = Regex.Match(
+                clean,
+                @"^(?<left>.+?)\s*(?<operator>[*/%])\s*(?<right>.+)$");
         }
 
-        if (split < 0)
-        {
-            round = square = curly = 0;
-            for (var index = clean.Length - 1; index >= 0; index--)
-            {
-                var current = clean[index];
-
-                if (current == ')') { round++; continue; }
-                if (current == '(') { round = Math.Max(0, round - 1); continue; }
-                if (current == ']') { square++; continue; }
-                if (current == '[') { square = Math.Max(0, square - 1); continue; }
-                if (current == '{') { curly++; continue; }
-                if (current == '}') { curly = Math.Max(0, curly - 1); continue; }
-                if (round + square + curly != 0)
-                    continue;
-
-                if (current is '*' or '/' or '%')
-                {
-                    split = index;
-                    operation = current;
-                    break;
-                }
-            }
-        }
-
-        if (split <= 0 || split >= expression.Length - 1)
+        if (!match.Success)
             return null;
 
-        var left = expression[..split].Trim();
-        var right = expression[(split + 1)..].Trim();
+        var left = expression[match.Groups["left"].Index..(
+            match.Groups["left"].Index + match.Groups["left"].Length)].Trim();
+        var right = expression[match.Groups["right"].Index..(
+            match.Groups["right"].Index + match.Groups["right"].Length)].Trim();
+
         if (left.Length == 0 || right.Length == 0)
             return null;
 
@@ -628,8 +586,11 @@ internal sealed class SharpThonTypeChecker
         var leftType = InferExpressionType(left, leftOffset);
         var rightType = InferExpressionType(right, rightOffset);
 
-        if (operation == '+' && (leftType == "str" || rightType == "str"))
+        if (match.Groups["operator"].Value == "+" &&
+            (leftType == "str" || rightType == "str"))
+        {
             return "str";
+        }
 
         if (!IsNumericType(leftType) || !IsNumericType(rightType))
             return null;
