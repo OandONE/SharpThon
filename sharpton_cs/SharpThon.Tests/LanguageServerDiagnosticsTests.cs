@@ -333,6 +333,8 @@ public sealed class LanguageServerDiagnosticsTests
             item.Message.Contains("Parameter 'unused' is never used", StringComparison.Ordinal) &&
             item.Severity == DiagnosticSeverity.Hint &&
             item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("Variable 'unused' is never used", StringComparison.Ordinal));
     }
 
     [Fact]
