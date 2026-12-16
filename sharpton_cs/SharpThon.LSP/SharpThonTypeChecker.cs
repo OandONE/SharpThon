@@ -23,7 +23,7 @@ internal sealed class SharpThonTypeChecker
     private static readonly Regex IdentifierToken = new(@"\b[A-Za-z_]\w*\b");
     private static readonly HashSet<string> BuiltinNames = new(StringComparer.Ordinal)
     {
-        "as", "async", "await", "break", "case", "catch", "class", "continue", "def",
+        "as", "async", "await", "break", "case", "catch", "class", "continue", "def", "nonlocal",
         "elif", "else", "except", "finally", "for", "from", "global", "go", "if",
         "import", "in", "interface", "is", "new", "not", "or", "and", "pass",
         "raise", "require", "return", "try", "while", "with", "yield",
@@ -52,6 +52,8 @@ internal sealed class SharpThonTypeChecker
     private readonly List<FunctionInfo> functions = new();
     private readonly List<VariableInfo> variables = new();
     private readonly List<ImportInfo> imports = new();
+    private readonly Dictionary<int, HashSet<string>> globalDeclarations = new();
+    private readonly Dictionary<int, HashSet<string>> nonlocalDeclarations = new();
     private readonly List<Diagnostic> diagnostics = new();
     private readonly HashSet<string> knownIdentifiers = new(StringComparer.Ordinal);
 
@@ -63,6 +65,7 @@ internal sealed class SharpThonTypeChecker
         masked = MaskCommentsAndStrings(source);
         maskedLines = masked.Split('\n');
         IndexFunctions();
+        IndexScopeDeclarations();
         IndexVariables();
         IndexControlFlowVariables();
         IndexKnownIdentifiers();
@@ -142,6 +145,84 @@ internal sealed class SharpThonTypeChecker
 
             offset += lines[lineNumber].Length + 1;
         }
+    }
+
+    private void IndexScopeDeclarations()
+    {
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
+        {
+            var function = FindContainingFunction(offset);
+            if (function is not null)
+            {
+                var line = maskedLines[lineNumber];
+                var global = Regex.Match(
+                    line,
+                    @"^\\s*global\\s+(?!using\\b)(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+                var nonlocal = Regex.Match(
+                    line,
+                    @"^\\s*nonlocal\\s+(?<names>[A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$");
+
+                if (global.Success)
+                    AddScopeDeclaration(globalDeclarations, function, global.Groups["names"].Value);
+                if (nonlocal.Success)
+                    AddScopeDeclaration(nonlocalDeclarations, function, nonlocal.Groups["names"].Value);
+            }
+
+            offset += lines[lineNumber].Length + 1;
+        }
+    }
+
+    private static void AddScopeDeclaration(
+        Dictionary<int, HashSet<string>> declarations,
+        FunctionInfo function,
+        string names)
+    {
+        if (!declarations.TryGetValue(function.DeclarationOffset, out var values))
+        {
+            values = new HashSet<string>(StringComparer.Ordinal);
+            declarations[function.DeclarationOffset] = values;
+        }
+
+        foreach (var name in names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            values.Add(name);
+    }
+
+    private (int ScopeStart, int ScopeEnd) GetVariableScope(
+        FunctionInfo? function,
+        string name)
+    {
+        if (function is null)
+            return (0, source.Length);
+
+        if (globalDeclarations.TryGetValue(function.DeclarationOffset, out var globals) &&
+            globals.Contains(name))
+        {
+            return (0, source.Length);
+        }
+
+        if (nonlocalDeclarations.TryGetValue(function.DeclarationOffset, out var nonlocals) &&
+            nonlocals.Contains(name))
+        {
+            var parent = FindContainingFunction(function.DeclarationOffset);
+            while (parent is not null)
+            {
+                var hasBinding = variables.Any(variable =>
+                    variable.Name == name &&
+                    variable.ScopeStart <= function.DeclarationOffset &&
+                    function.DeclarationOffset < variable.ScopeEnd &&
+                    (variable.ScopeStart == parent.BodyStart ||
+                     variable.ScopeStart == parent.DeclarationOffset));
+
+                if (hasBinding)
+                    return (parent.BodyStart, parent.BodyEnd);
+
+                parent = FindContainingFunction(parent.DeclarationOffset);
+            }
+        }
+
+        return (function.BodyStart, function.BodyEnd);
     }
 
     private IReadOnlyList<ParameterInfo> ParseParameters(int start, int end)
@@ -230,13 +311,14 @@ internal sealed class SharpThonTypeChecker
                     explicitType = null;
                 var type = explicitType ?? InferExpressionType(initializer, valueOffset);
                 var scope = FindContainingFunction(offset);
+                var (scopeStart, scopeEnd) = GetVariableScope(scope, name);
 
                 variables.Add(new VariableInfo(
                     name,
                     type,
                     offset + match.Groups["name"].Index,
-                    scope?.BodyStart ?? 0,
-                    scope?.BodyEnd ?? source.Length));
+                    scopeStart,
+                    scopeEnd));
             }
 
             offset += lines[lineNumber].Length + 1;
@@ -275,8 +357,6 @@ internal sealed class SharpThonTypeChecker
         {
             var line = maskedLines[lineNumber];
             var function = FindContainingFunction(offset);
-            var scopeStart = function?.DeclarationOffset ?? 0;
-            var scopeEnd = function?.BodyEnd ?? source.Length;
 
             var loop = Regex.Match(
                 line,
@@ -287,8 +367,7 @@ internal sealed class SharpThonTypeChecker
                 AddControlFlowVariables(
                     loop.Groups["targets"].Value,
                     offset + loop.Groups["targets"].Index,
-                    scopeStart,
-                    scopeEnd);
+                    function);
             }
             else
             {
@@ -301,8 +380,7 @@ internal sealed class SharpThonTypeChecker
                     AddControlFlowVariables(
                         cStyleLoop.Groups["name"].Value,
                         offset + cStyleLoop.Groups["name"].Index,
-                        scopeStart,
-                        scopeEnd,
+                        function,
                         "int");
                 }
                 else
@@ -321,8 +399,7 @@ internal sealed class SharpThonTypeChecker
                         AddControlFlowVariables(
                             binding.Groups["name"].Value,
                             offset + binding.Groups["name"].Index,
-                            scopeStart,
-                            scopeEnd,
+                            function,
                             exception.Success ? "Exception" : "dynamic");
                     }
                 }
@@ -338,8 +415,7 @@ internal sealed class SharpThonTypeChecker
     private void AddControlFlowVariables(
         string targetList,
         int targetOffset,
-        int scopeStart,
-        int scopeEnd,
+        FunctionInfo? function,
         string type = "dynamic")
     {
         foreach (Match target in IdentifierToken.Matches(targetList))
@@ -355,6 +431,7 @@ internal sealed class SharpThonTypeChecker
 
             // Loop, context-manager, and exception targets follow the
             // surrounding function or module scope.
+            var (scopeStart, scopeEnd) = GetVariableScope(function, name);
             variables.Add(new VariableInfo(
                 name,
                 type,
@@ -644,6 +721,9 @@ internal sealed class SharpThonTypeChecker
 
             var position = GetPosition(offset);
             var line = maskedLines[position.Line];
+
+            if (Regex.IsMatch(line, @"^\\s*(?:global|nonlocal)\\b"))
+                continue;
 
             // Import/using directives introduce names; their module and namespace
             // components are not ordinary variable references.
