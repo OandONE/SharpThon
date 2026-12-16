@@ -460,7 +460,23 @@ internal sealed class SharpThonTypeChecker
             value = value[1..^1].Trim();
 
         if (value.StartsWith("await ", StringComparison.Ordinal))
-            return InferExpressionType(value[6..], offset + expression.IndexOf("await ", StringComparison.Ordinal) + 6);
+        {
+            var awaitedExpression = value[6..].TrimStart();
+            var awaitedCall = Regex.Match(
+                awaitedExpression,
+                @"^(?<name>[A-Za-z_]\w*)\s*\(");
+
+            if (awaitedCall.Success)
+            {
+                var awaitedFunction = ResolveFunction(awaitedCall.Groups["name"].Value);
+                if (awaitedFunction is not null && awaitedFunction.IsAsync)
+                    return awaitedFunction.ReturnType;
+            }
+
+            return InferExpressionType(
+                awaitedExpression,
+                offset + expression.IndexOf("await ", StringComparison.Ordinal) + 6);
+        }
 
         if (value is "true" or "false" or "True" or "False")
             return "bool";

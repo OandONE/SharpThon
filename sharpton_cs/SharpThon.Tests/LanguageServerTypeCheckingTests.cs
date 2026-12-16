@@ -231,6 +231,42 @@ public sealed class LanguageServerTypeCheckingTests
         Assert.Contains("int | str", diagnostic.Message);
     }
 
+
+    [Fact]
+    public async Task AwaitedAsyncCall_UsesTheDeclaredReturnType()
+    {
+        var diagnostics = await Analyze(
+            "async def fetch() -> int:\n" +
+            "    return 42\n" +
+            "value: int = await fetch()\n");
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task AwaitedAsyncCall_RejectsWrongReturnType()
+    {
+        var diagnostics = await Analyze(
+            "async def fetch() -> str:\n" +
+            "    return \"hello\"\n" +
+            "value: int = await fetch()\n");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("str", diagnostic.Message);
+        Assert.Contains("int", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task UnawaitedAsyncCall_HasTaskType()
+    {
+        var diagnostics = await Analyze(
+            "async def fetch() -> int:\n" +
+            "    return 42\n" +
+            "task: Task = fetch()\n");
+
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<Diagnostic[]> Analyze(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();
