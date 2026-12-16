@@ -260,10 +260,10 @@ public sealed class LanguageServerDiagnosticsTests
     public async Task ParameterOnlyAssigned_IsStillMarkedUnused()
     {
         var diagnostics = await AnalyzeSource(
-            "def update(value: int) -> int:\\n" +
-            "    self.value = 10\\n" +
-            "    value = 20\\n" +
-            "    return 0\\n");
+            "def update(value: int) -> int:\n" +
+            "    self.value = 10\n" +
+            "    value = 20\n" +
+            "    return 0\n");
 
         Assert.Contains(diagnostics, item =>
             item.Message.Contains("Parameter 'value' is never used", StringComparison.Ordinal) &&
