@@ -536,7 +536,7 @@ internal sealed class SharpThonTypeChecker
             value.Contains("&&", StringComparison.Ordinal) ||
             value.Contains("||", StringComparison.Ordinal) ||
             value.StartsWith("not ", StringComparison.Ordinal) ||
-            Regex.IsMatch(value, @"\\b(?:and|or|is|in)\\b") ||
+            Regex.IsMatch(value, @"\b(?:and|or|is|in)\b") ||
             Regex.IsMatch(value, @"(?<![<>=!])<(?![=])|(?<![<>=!])>(?![=])"))
             return "bool";
 
