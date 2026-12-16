@@ -76,6 +76,7 @@ internal sealed class SharpThonTypeChecker
     public Diagnostic[] Analyze()
     {
         CheckInvalidScopeDeclarations();
+        CheckLoopControlOutsideLoops();
         CheckParameterDefaults();
         CheckVariableInitializers();
         CheckVariableReassignments();
@@ -271,6 +272,51 @@ internal sealed class SharpThonTypeChecker
                 ScopeStart = scopeStart,
                 ScopeEnd = scopeEnd
             };
+        }
+    }
+
+    private void CheckLoopControlOutsideLoops()
+    {
+        var loopIndentsByScope = new Dictionary<int, Stack<int>>();
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
+        {
+            var function = FindContainingFunction(offset);
+            var scopeId = function?.DeclarationOffset ?? -1;
+            if (!loopIndentsByScope.TryGetValue(scopeId, out var loopIndents))
+            {
+                loopIndents = new Stack<int>();
+                loopIndentsByScope[scopeId] = loopIndents;
+            }
+
+            var indent = CountLeadingWhitespace(lines[lineNumber]);
+            while (loopIndents.Count > 0 && indent <= loopIndents.Peek())
+                loopIndents.Pop();
+
+            var line = maskedLines[lineNumber];
+            var loopControl = Regex.Match(line, @"^\s*(?<keyword>break|continue)\b");
+            if (loopControl.Success && loopIndents.Count == 0)
+            {
+                var keyword = loopControl.Groups["keyword"].Value;
+                AddDiagnostic(
+                    offset + loopControl.Groups["keyword"].Index,
+                    keyword.Length,
+                    keyword == "break"
+                        ? "Break statement is not within a loop."
+                        : "Continue statement is not within a loop.");
+            }
+
+            // Track off-side and brace-style loop headers. Indentation plus
+            // the scope id keeps loop control local to its function.
+            if (Regex.IsMatch(
+                    line,
+                    @"^\s*(?:async\s+)?(?:for|while)\b.*(?:\:|\{)\s*$"))
+            {
+                loopIndents.Push(indent);
+            }
+
+            offset += lines[lineNumber].Length + 1;
         }
     }
 
