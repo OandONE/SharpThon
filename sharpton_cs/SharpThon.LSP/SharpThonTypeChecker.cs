@@ -51,6 +51,7 @@ internal sealed class SharpThonTypeChecker
     private readonly string[] maskedLines;
     private readonly List<FunctionInfo> functions = new();
     private readonly List<VariableInfo> variables = new();
+    private readonly List<ImportInfo> imports = new();
     private readonly List<Diagnostic> diagnostics = new();
     private readonly HashSet<string> knownIdentifiers = new(StringComparer.Ordinal);
 
@@ -65,6 +66,7 @@ internal sealed class SharpThonTypeChecker
         IndexVariables();
         IndexControlFlowVariables();
         IndexKnownIdentifiers();
+        IndexImports();
     }
 
     public Diagnostic[] Analyze()
@@ -78,6 +80,7 @@ internal sealed class SharpThonTypeChecker
         CheckUndefinedFunctionCalls();
         CheckUnusedParameters();
         CheckUnusedVariables();
+        CheckUnusedImports();
         CheckUnreachableCode();
 
         return diagnostics
@@ -466,6 +469,160 @@ internal sealed class SharpThonTypeChecker
                             : alias.Groups["name"].Value);
                 }
             }
+        }
+    }
+
+    private void IndexImports()
+    {
+        var offset = 0;
+
+        for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
+        {
+            var line = maskedLines[lineNumber];
+            var import = Regex.Match(line, @"^\s*import\s+(?<items>.+)$");
+            if (import.Success)
+            {
+                var searchOffset = import.Groups["items"].Index;
+                foreach (var rawItem in import.Groups["items"].Value.Split(','))
+                {
+                    var item = rawItem.Trim();
+                    var alias = Regex.Match(
+                        item,
+                        @"^(?<module>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
+                    if (!alias.Success)
+                        continue;
+
+                    var name = alias.Groups["alias"].Success
+                        ? alias.Groups["alias"].Value
+                        : alias.Groups["module"].Value.Split('.')[0];
+                    var itemIndex = line.IndexOf(item, searchOffset, StringComparison.Ordinal);
+                    if (itemIndex < 0)
+                        continue;
+
+                    var nameIndex = alias.Groups["alias"].Success
+                        ? itemIndex + alias.Groups["alias"].Index
+                        : itemIndex + alias.Groups["module"].Index;
+
+                    imports.Add(new ImportInfo(name, nameIndex + offset, lineNumber));
+                    searchOffset = itemIndex + item.Length;
+                }
+            }
+
+            var fromImport = Regex.Match(
+                line,
+                @"^\s*from\s+(?<module>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+import\s+(?<items>.+)$");
+            if (fromImport.Success &&
+                !string.Equals(fromImport.Groups["module"].Value, "__future__", StringComparison.Ordinal))
+            {
+                var searchOffset = fromImport.Groups["items"].Index;
+                var items = fromImport.Groups["items"].Value.Trim().Trim('(', ')');
+                foreach (var rawItem in items.Split(','))
+                {
+                    var item = rawItem.Trim();
+                    var alias = Regex.Match(
+                        item,
+                        @"^(?<name>[A-Za-z_]\w*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
+                    if (!alias.Success)
+                        continue;
+
+                    var name = alias.Groups["alias"].Success
+                        ? alias.Groups["alias"].Value
+                        : alias.Groups["name"].Value;
+                    var itemIndex = line.IndexOf(item, searchOffset, StringComparison.Ordinal);
+                    if (itemIndex < 0)
+                        continue;
+
+                    var nameIndex = itemIndex + (alias.Groups["alias"].Success
+                        ? alias.Groups["alias"].Index
+                        : alias.Groups["name"].Index);
+
+                    imports.Add(new ImportInfo(name, nameIndex + offset, lineNumber));
+                    searchOffset = itemIndex + item.Length;
+                }
+            }
+
+            var require = Regex.Match(line, @"^\s*require\s+(?<items>.+)$");
+            if (require.Success)
+            {
+                var searchOffset = require.Groups["items"].Index;
+                foreach (var rawItem in require.Groups["items"].Value.Split(','))
+                {
+                    var item = rawItem.Trim();
+                    var alias = Regex.Match(
+                        item,
+                        @"^(?<name>[A-Za-z_]\w*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
+                    if (!alias.Success)
+                        continue;
+
+                    var name = alias.Groups["alias"].Success
+                        ? alias.Groups["alias"].Value
+                        : alias.Groups["name"].Value;
+                    var itemIndex = line.IndexOf(item, searchOffset, StringComparison.Ordinal);
+                    if (itemIndex < 0)
+                        continue;
+
+                    var nameIndex = itemIndex + (alias.Groups["alias"].Success
+                        ? alias.Groups["alias"].Index
+                        : alias.Groups["name"].Index);
+
+                    imports.Add(new ImportInfo(name, nameIndex + offset, lineNumber));
+                    searchOffset = itemIndex + item.Length;
+                }
+            }
+
+            offset += lines[lineNumber].Length + 1;
+        }
+    }
+
+    private void CheckUnusedImports()
+    {
+        foreach (var import in imports)
+        {
+            var function = FindContainingFunction(import.DeclarationOffset);
+            var scopeStart = function?.BodyStart ?? 0;
+            var scopeEnd = function?.BodyEnd ?? source.Length;
+            var used = false;
+
+            foreach (Match match in IdentifierToken.Matches(masked, scopeStart))
+            {
+                if (match.Index >= scopeEnd)
+                    break;
+
+                if (match.Index == import.DeclarationOffset ||
+                    !string.Equals(match.Value, import.Name, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (GetPosition(match.Index).Line == import.LineNumber)
+                    continue;
+
+                // A local variable or parameter with the same spelling shadows
+                // a module-level import and must not count as its usage.
+                var resolved = ResolveVariable(import.Name, match.Index);
+                if (resolved is not null &&
+                    FindOwningFunction(resolved)?.DeclarationOffset != function?.DeclarationOffset)
+                {
+                    continue;
+                }
+
+                if (functions.Any(item => item.DeclarationOffset == match.Index))
+                    continue;
+
+                if (!IsVariableReadAt(match))
+                    continue;
+
+                used = true;
+                break;
+            }
+
+            if (used)
+                continue;
+
+            AddUnnecessaryDiagnostic(
+                import.DeclarationOffset,
+                import.Name.Length,
+                $"Import '{import.Name}' is never used.");
         }
     }
 
@@ -1753,4 +1910,9 @@ internal sealed class SharpThonTypeChecker
         int DeclarationOffset,
         int ScopeStart,
         int ScopeEnd);
+
+    private sealed record ImportInfo(
+        string Name,
+        int DeclarationOffset,
+        int LineNumber);
 }
