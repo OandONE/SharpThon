@@ -1320,7 +1320,7 @@ public static class SharpThonParser
     // They intentionally emit no C# statement.
     public static readonly Parser<string> ScopeDeclaration =
         from statement in Parse.Regex(
-            @"(?:global|nonlocal)\\s+[A-Za-z_][A-Za-z0-9_]*(?:\\s*,\\s*[A-Za-z_][A-Za-z0-9_]*)*\\s*;?"
+            @"(?:global|nonlocal)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\s*;?"
         )
         select string.Empty;
 
