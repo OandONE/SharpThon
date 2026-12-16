@@ -667,7 +667,7 @@ public sealed class LanguageServerSemanticTests
 
             var action = Assert.Single(actions, item =>
                 item.Title.Contains("result: str", StringComparison.Ordinal));
-            Assert.Contains("result: str = Console.ReadLine()", action.Edit!.Changes[new Uri(path).ToString()][0].NewText);
+            Assert.Contains("result: str = Console.ReadLine()", action.Edit!.Changes![new Uri(path).ToString()]![0].NewText);
         }
         finally { CliTestSupport.DeleteDirectory(directory); }
     }
@@ -694,7 +694,7 @@ public sealed class LanguageServerSemanticTests
 
             var action = Assert.Single(actions, item =>
                 item.Title.Contains("cwd: str", StringComparison.Ordinal));
-            Assert.Contains("cwd: str = os.getcwd()", action.Edit!.Changes[new Uri(path).ToString()][0].NewText);
+            Assert.Contains("cwd: str = os.getcwd()", action.Edit!.Changes![new Uri(path).ToString()]![0].NewText);
         }
         finally { CliTestSupport.DeleteDirectory(directory); }
     }
