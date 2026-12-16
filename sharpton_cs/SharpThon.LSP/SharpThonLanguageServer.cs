@@ -336,6 +336,7 @@ public sealed class SharpThonLanguageServer
         var diagnostics = new List<Diagnostic>();
         var lines = text.Replace("\r\n", "\n").Split('\n');
         var docstringLines = SharpThonDocstringScanner.FindDocstringLineNumbers(text);
+        var multilineFunctionHeaderLines = FindMultilineFunctionHeaderLines(lines);
         var transpiler = new Transpiler();
 
         // An incomplete require directive is a normal editor state while the
@@ -388,7 +389,7 @@ public sealed class SharpThonLanguageServer
 
         for (var i = 0; i < lines.Length; i++)
         {
-            if (docstringLines.Contains(i))
+            if (docstringLines.Contains(i) || multilineFunctionHeaderLines.Contains(i))
                 continue;
 
             var uncommented = StripComment(lines[i]);
@@ -432,6 +433,83 @@ public sealed class SharpThonLanguageServer
         return diagnostics.ToArray();
     }
 
+
+
+    private static HashSet<int> FindMultilineFunctionHeaderLines(IReadOnlyList<string> lines)
+    {
+        var result = new HashSet<int>();
+
+        for (var index = 0; index < lines.Count; index++)
+        {
+            var first = StripComment(lines[index]).Trim();
+            if (!Regex.IsMatch(
+                    first,
+                    @"^(?:(?:public|private|protected|static|async)\s+)*def\s+[A-Za-z_]\w*\s*\("))
+                continue;
+
+            var depth = CountParenthesisDelta(lines[index]);
+            if (depth <= 0)
+                continue;
+
+            var end = index;
+            result.Add(index);
+            while (depth > 0 && end + 1 < lines.Count)
+            {
+                end++;
+                depth += CountParenthesisDelta(lines[end]);
+                result.Add(end);
+            }
+
+            if (depth == 0)
+                index = end;
+            else
+            {
+                for (var line = index; line <= end; line++)
+                    result.Remove(line);
+            }
+        }
+
+        return result;
+    }
+
+    private static int CountParenthesisDelta(string line)
+    {
+        var depth = 0;
+        var quote = '\0';
+        var escaped = false;
+
+        for (var index = 0; index < line.Length; index++)
+        {
+            var current = line[index];
+            if (quote != '\0')
+            {
+                if (escaped)
+                    escaped = false;
+                else if (current == '\\')
+                    escaped = true;
+                else if (current == quote)
+                    quote = '\0';
+                continue;
+            }
+
+            if (current is '"' or '\'')
+            {
+                quote = current;
+                continue;
+            }
+
+            if (current == '#' ||
+                (current == '/' && index + 1 < line.Length && line[index + 1] == '/'))
+                break;
+
+            if (current == '(')
+                depth++;
+            else if (current == ')')
+                depth--;
+        }
+
+        return depth;
+    }
 
     private static bool IsCallExpressionStatement(string code)
     {

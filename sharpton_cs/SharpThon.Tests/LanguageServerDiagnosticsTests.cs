@@ -231,6 +231,61 @@ public sealed class LanguageServerDiagnosticsTests
         Assert.DoesNotContain(diagnostics, item => item.Message == "SyntaxError: invalid syntax");
     }
 
+
+    [Fact]
+    public async Task UndefinedVariable_IsReportedInsideFunction()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def fij(value: int) -> int:\n" +
+            "    return missing_value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Name 'missing_value' is not defined", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UnusedParameter_IsMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def fij(value: int, unused: int) -> int:\n" +
+            "    return value\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Parameter 'unused' is never used", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Hint &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+    }
+
+    [Fact]
+    public async Task StatementAfterReturn_IsMarkedUnnecessary()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def fij(value: int) -> int:\n" +
+            "    return value\n" +
+            "    return 2\n");
+
+        Assert.Contains(diagnostics, item =>
+            item.Message.Contains("Unreachable code", StringComparison.Ordinal) &&
+            item.Severity == DiagnosticSeverity.Hint &&
+            item.Tags?.Contains(DiagnosticTag.Unnecessary) == true);
+    }
+
+    [Fact]
+    public async Task MultilineFunctionParameters_AreAccepted()
+    {
+        var diagnostics = await AnalyzeSource(
+            "def add(\n" +
+            "    left: int,\n" +
+            "    right: int,\n" +
+            ") -> int:\n" +
+            "    return left + right\n");
+
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message == "SyntaxError: invalid syntax");
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("not defined", StringComparison.Ordinal));
+    }
+
     private static async Task<Diagnostic[]> AnalyzeSource(string source)
     {
         var directory = CliTestSupport.CreateTemporaryDirectory();

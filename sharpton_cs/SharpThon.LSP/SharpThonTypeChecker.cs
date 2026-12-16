@@ -20,6 +20,25 @@ internal sealed class SharpThonTypeChecker
     private static readonly Regex CallExpression = new(
         @"(?<![A-Za-z0-9_.])(?<name>[A-Za-z_]\w*)\s*\(");
 
+    private static readonly Regex IdentifierToken = new(@"\b[A-Za-z_]\w*\b");
+    private static readonly HashSet<string> BuiltinNames = new(StringComparer.Ordinal)
+    {
+        "as", "async", "await", "break", "case", "catch", "class", "continue", "def",
+        "elif", "else", "except", "finally", "for", "from", "global", "go", "if",
+        "import", "in", "interface", "is", "new", "not", "or", "and", "pass",
+        "raise", "require", "return", "try", "while", "with", "yield",
+        "None", "null", "True", "False", "self", "cls", "this",
+        "Any", "any", "bool", "byte", "char", "decimal", "dict", "double", "dynamic",
+        "float", "int", "list", "long", "object", "set", "short", "str", "string",
+        "tuple", "uint", "ulong", "void", "Task", "List", "Dictionary", "HashSet",
+        "Write", "WriteLine", "Print", "PrintLine", "Read", "ReadLine", "Input",
+        "len", "type", "Int", "Float", "Bool", "range", "enumerate", "zip",
+        "sorted", "reversed", "min", "max", "sum", "abs", "round", "pow",
+        "divmod", "any", "all", "map", "filter", "open", "format", "isinstance",
+        "issubclass", "super", "print", "input", "Exception", "ValueError",
+        "TypeError", "RuntimeError", "NotImplementedError"
+    };
+
     private readonly string source;
     private readonly string masked;
     private readonly Uri uri;
@@ -28,6 +47,7 @@ internal sealed class SharpThonTypeChecker
     private readonly List<FunctionInfo> functions = new();
     private readonly List<VariableInfo> variables = new();
     private readonly List<Diagnostic> diagnostics = new();
+    private readonly HashSet<string> knownIdentifiers = new(StringComparer.Ordinal);
 
     public SharpThonTypeChecker(string text, Uri documentUri)
     {
@@ -38,6 +58,7 @@ internal sealed class SharpThonTypeChecker
         maskedLines = masked.Split('\n');
         IndexFunctions();
         IndexVariables();
+        IndexKnownIdentifiers();
     }
 
     public Diagnostic[] Analyze()
@@ -47,6 +68,9 @@ internal sealed class SharpThonTypeChecker
         CheckVariableReassignments();
         CheckFunctionCalls();
         CheckReturnStatements();
+        CheckUndefinedNames();
+        CheckUnusedParameters();
+        CheckUnreachableCode();
 
         return diagnostics
             .GroupBy(item => (item.Range.Start.Line, item.Range.Start.Character, item.Message))
@@ -228,6 +252,241 @@ internal sealed class SharpThonTypeChecker
         }
 
         return valueStart;
+    }
+
+
+    private void IndexKnownIdentifiers()
+    {
+        foreach (var name in BuiltinNames)
+            knownIdentifiers.Add(name);
+
+        foreach (var function in functions)
+            knownIdentifiers.Add(function.Name);
+
+        foreach (Match match in Regex.Matches(
+                     masked,
+                     @"^\s*(?:(?:public|private|protected|static)\s+)*(?:class|interface)\s+(?<name>[A-Za-z_]\w*)",
+                     RegexOptions.Multiline))
+        {
+            knownIdentifiers.Add(match.Groups["name"].Value);
+        }
+
+        for (var lineNumber = 0; lineNumber < maskedLines.Length; lineNumber++)
+        {
+            var line = maskedLines[lineNumber].Trim();
+            if (line.Length == 0)
+                continue;
+
+            var import = Regex.Match(line, @"^import\s+(?<items>.+)$");
+            if (import.Success)
+            {
+                foreach (var item in import.Groups["items"].Value.Split(','))
+                {
+                    var alias = Regex.Match(
+                        item.Trim(),
+                        @"^(?<module>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
+                    if (alias.Success)
+                    {
+                        var name = alias.Groups["alias"].Success
+                            ? alias.Groups["alias"].Value
+                            : alias.Groups["module"].Value.Split('.')[0];
+                        knownIdentifiers.Add(name);
+                    }
+                }
+                continue;
+            }
+
+            var fromImport = Regex.Match(
+                line,
+                @"^from\s+[A-Za-z_][A-Za-z0-9_.]*\s+import\s+(?<items>.+)$");
+            if (fromImport.Success)
+            {
+                foreach (var item in fromImport.Groups["items"].Value.Split(','))
+                {
+                    var alias = Regex.Match(
+                        item.Trim(),
+                        @"^(?<name>[A-Za-z_]\w*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
+                    if (alias.Success)
+                        knownIdentifiers.Add(alias.Groups["alias"].Success
+                            ? alias.Groups["alias"].Value
+                            : alias.Groups["name"].Value);
+                }
+                continue;
+            }
+
+            var require = Regex.Match(line, @"^require\s+(?<items>.+)$");
+            if (require.Success)
+            {
+                foreach (var item in require.Groups["items"].Value.Split(','))
+                {
+                    var alias = Regex.Match(
+                        item.Trim(),
+                        @"^(?<name>[A-Za-z_]\w*)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?$");
+                    if (alias.Success)
+                        knownIdentifiers.Add(alias.Groups["alias"].Success
+                            ? alias.Groups["alias"].Value
+                            : alias.Groups["name"].Value);
+                }
+            }
+        }
+    }
+
+    private void CheckUndefinedNames()
+    {
+        foreach (Match token in IdentifierToken.Matches(masked))
+        {
+            var name = token.Value;
+            var offset = token.Index;
+            var function = FindContainingFunction(offset);
+            if (function is null)
+                continue;
+
+            // Names in a function declaration/header are declarations, not references.
+            if (functions.Any(item =>
+                    offset >= item.DeclarationOffset && offset < item.BodyStart))
+                continue;
+
+            if (knownIdentifiers.Contains(name))
+                continue;
+
+            var position = GetPosition(offset);
+            var line = maskedLines[position.Line];
+            var previous = offset - 1;
+            while (previous >= 0 && char.IsWhiteSpace(masked[previous]))
+                previous--;
+
+            // Attribute/member names are resolved against their receiver.
+            if (previous >= 0 && masked[previous] == '.')
+                continue;
+
+            // Let the .NET metadata index and imported APIs handle external method calls.
+            var next = offset + name.Length;
+            while (next < masked.Length && char.IsWhiteSpace(masked[next]))
+                next++;
+            if (next < masked.Length && masked[next] == '(')
+                continue;
+
+            // Assignment targets and named arguments are not variable reads.
+            if (next < masked.Length &&
+                (masked[next] == '=' || masked.AsSpan(next).StartsWith("+=") ||
+                 masked.AsSpan(next).StartsWith("-=") || masked.AsSpan(next).StartsWith("*=") ||
+                 masked.AsSpan(next).StartsWith("/=") || masked.AsSpan(next).StartsWith("%=")) &&
+                (next + 1 >= masked.Length || masked[next + 1] != '=' && masked[next + 1] != '>'))
+                continue;
+
+            // Type and namespace names are commonly supplied by using directives.
+            // Upper-case identifiers are therefore conservatively treated as external types.
+            if (name.Length > 0 && char.IsUpper(name[0]))
+                continue;
+
+            var declaration = VariableHeader.Match(line);
+            if (declaration.Success &&
+                declaration.Groups["name"].Index + GetLineStartOffset(position.Line) == offset)
+                continue;
+
+            var alreadyDeclaredInScope = variables.Any(item =>
+                item.Name == name &&
+                item.ScopeStart <= offset &&
+                offset < item.ScopeEnd &&
+                (item.ScopeStart == function.BodyStart || item.DeclarationOffset < offset));
+            if (alreadyDeclaredInScope || ResolveVariable(name, offset) is not null)
+                continue;
+
+            AddDiagnostic(
+                offset,
+                name.Length,
+                $"Name '{name}' is not defined in the current scope.");
+        }
+    }
+
+    private void CheckUnusedParameters()
+    {
+        foreach (var function in functions)
+        foreach (var parameter in function.Parameters)
+        {
+            if (parameter.Name is "self" or "cls" or "_")
+                continue;
+
+            var bodyLength = Math.Max(0, function.BodyEnd - function.BodyStart);
+            if (bodyLength == 0)
+                continue;
+
+            var body = masked.Substring(function.BodyStart, bodyLength);
+            if (Regex.IsMatch(
+                    body,
+                    $@"(?<![A-Za-z0-9_]){Regex.Escape(parameter.Name)}(?![A-Za-z0-9_])"))
+                continue;
+
+            AddUnnecessaryDiagnostic(
+                parameter.DeclarationOffset,
+                parameter.Name.Length,
+                $"Parameter '{parameter.Name}' is never used.");
+        }
+    }
+
+    private void CheckUnreachableCode()
+    {
+        foreach (var function in functions)
+        {
+            int? returnIndent = null;
+            var offset = 0;
+
+            for (var lineNumber = 0; lineNumber < lines.Length; lineNumber++)
+            {
+                var line = maskedLines[lineNumber];
+                var lineOffset = offset;
+                offset += lines[lineNumber].Length + 1;
+
+                if (lineOffset < function.BodyStart || lineOffset >= function.BodyEnd)
+                    continue;
+
+                var code = line.Trim();
+                if (code.Length == 0)
+                    continue;
+
+                var indent = CountLeadingWhitespace(lines[lineNumber]);
+                if (returnIndent.HasValue)
+                {
+                    if (indent < returnIndent.Value)
+                        returnIndent = null;
+                    else
+                    {
+                        var firstCodeCharacter = line.Length - line.TrimStart().Length;
+                        AddUnnecessaryDiagnostic(
+                            lineOffset + firstCodeCharacter,
+                            Math.Max(1, code.Length),
+                            "Unreachable code: this statement is never executed.");
+                        continue;
+                    }
+                }
+
+                if (Regex.IsMatch(line, @"^\s*return\b"))
+                    returnIndent = indent;
+            }
+        }
+    }
+
+    private int GetLineStartOffset(int lineNumber)
+    {
+        var offset = 0;
+        for (var line = 0; line < lineNumber; line++)
+            offset += lines[line].Length + 1;
+        return offset;
+    }
+
+    private void AddUnnecessaryDiagnostic(int offset, int length, string message)
+    {
+        var start = GetPosition(Math.Clamp(offset, 0, source.Length));
+        var end = GetPosition(Math.Clamp(offset + Math.Max(1, length), 0, source.Length));
+
+        diagnostics.Add(new Diagnostic
+        {
+            Range = new LspRange { Start = start, End = end },
+            Severity = DiagnosticSeverity.Hint,
+            Tags = new[] { DiagnosticTag.Unnecessary },
+            Source = "SharpThon",
+            Message = message
+        });
     }
 
     private void CheckParameterDefaults()
