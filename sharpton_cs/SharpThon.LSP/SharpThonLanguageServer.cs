@@ -35,6 +35,7 @@ public sealed class SharpThonLanguageServer
                 DocumentHighlightProvider = true,
                 RenameProvider = true,
                 DocumentSymbolProvider = true,
+                WorkspaceSymbolProvider = true,
                 SemanticTokensOptions = new SemanticTokensOptions
                 {
                     Full = true,
@@ -57,6 +58,42 @@ public sealed class SharpThonLanguageServer
 
     [JsonRpcMethod(Methods.InitializedName)]
     public Task InitializedAsync() => Task.CompletedTask;
+
+
+    [JsonRpcMethod("workspace/symbol")]
+    public Task<SymbolInformation[]> WorkspaceSymbolAsync(WorkspaceSymbolParams parameters)
+    {
+        var query = parameters.Query ?? string.Empty;
+        var symbols = new List<SymbolInformation>();
+
+        foreach (var document in documents)
+        {
+            var analysis = new SharpThonDocumentAnalysis(document.Value, document.Key);
+            foreach (var symbol in analysis.GetDocumentSymbols())
+            {
+                if (query.Length > 0 &&
+                    !symbol.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                symbols.Add(new SymbolInformation
+                {
+                    Name = symbol.Name,
+                    Kind = symbol.Kind,
+                    Location = new Location
+                    {
+                        Uri = document.Key,
+                        Range = symbol.SelectionRange
+                    }
+                });
+            }
+        }
+
+        return Task.FromResult(symbols
+            .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray());
+    }
 
     [JsonRpcMethod(Methods.TextDocumentCompletionName)]
     public Task<CompletionList> TextDocumentCompletionAsync(
