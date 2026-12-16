@@ -418,8 +418,14 @@ public sealed class LanguageServerTypeCheckingTests
             File.WriteAllText(file, source);
 
             var server = new SharpThonLanguageServer();
-            return await server.TextDocumentDiagnosticsAsync(
+            var diagnostics = await server.TextDocumentDiagnosticsAsync(
                 new TextDocumentIdentifier { Uri = new Uri(file) });
+
+            // These tests cover type errors. Unnecessary-code hints are
+            // verified separately by the diagnostics tests.
+            return diagnostics
+                .Where(item => item.Severity == DiagnosticSeverity.Error)
+                .ToArray();
         }
         finally
         {
