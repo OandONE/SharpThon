@@ -556,9 +556,10 @@ internal sealed class SharpThonDocumentAnalysis
 
     private static CompletionItem[] GetLibraryCompletions(string library, string receiver)
     {
-        var body = GetLibraryMemberBody(library, receiver);
-        if (!receiver.Contains('.'))
-            body = RemoveNestedLibraryClasses(body);
+        var body = receiver.Contains('.')
+            ? GetLibraryMemberBody(library, receiver)
+            : ExtractLibraryClassBody(library);
+        body = RemoveNestedLibraryClasses(body);
 
         var pattern = receiver.Contains('.')
             ? @"^\s*public\s+(?<modifiers>(?:(?:static|readonly|const|virtual|override)\s+)*)(?<type>[A-Za-z_][A-Za-z0-9_?.<>\[\], ]*?)\s+(?<name>[A-Za-z_]\w*)\s*(?<parameters>\([^;{}\r\n]*\))?\s*(?==>|=>|\{|\=|;)"
@@ -593,6 +594,27 @@ internal sealed class SharpThonDocumentAnalysis
             .ToArray();
     }
 
+    private static string ExtractLibraryClassBody(string library)
+    {
+        var body = SharpThonLibraries.GetBody(library);
+        var className = SharpThonLibraries.GetClassName(library);
+        var declaration = Regex.Match(
+            body,
+            @"\bclass\s+" + Regex.Escape(className) + @"\b");
+        if (!declaration.Success)
+            return body;
+
+        var openingBrace = body.IndexOf('{', declaration.Index + declaration.Length);
+        if (openingBrace < 0)
+            return body;
+
+        var maskedBody = MaskCommentsAndStrings(body);
+        var closingBrace = FindMatchingDelimiter(maskedBody, openingBrace, '{', '}');
+        return closingBrace > openingBrace
+            ? body[(openingBrace + 1)..closingBrace]
+            : body;
+    }
+
     private static string RemoveNestedLibraryClasses(string body)
     {
         var declarations = Regex.Matches(
@@ -602,14 +624,14 @@ internal sealed class SharpThonDocumentAnalysis
             .Cast<Match>()
             .ToArray();
 
-        // Keep the module's outer class; only remove nested helper classes
-        // from the root module completion list.
-        foreach (var declaration in declarations.Skip(1).Reverse())
+        // The root module class has already been extracted. Remove every
+        // nested helper type so its members are only exposed through that type.
+        foreach (var declaration in declarations.Reverse())
         {
             var openingBrace = body.IndexOf('{', declaration.Index + declaration.Length - 1);
             var closingBrace = openingBrace < 0
                 ? -1
-                : FindMatchingDelimiter(body, openingBrace, '{', '}');
+                : FindMatchingDelimiter(MaskCommentsAndStrings(body), openingBrace, '{', '}');
             if (closingBrace >= openingBrace)
                 body = body.Remove(declaration.Index, closingBrace - declaration.Index + 1);
         }
