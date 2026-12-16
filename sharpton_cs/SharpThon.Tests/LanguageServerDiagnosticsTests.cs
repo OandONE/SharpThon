@@ -835,6 +835,8 @@ public sealed class LanguageServerDiagnosticsTests
             item.Range.Start.Line == 7);
         Assert.DoesNotContain(diagnostics, item =>
             item.Message == "SyntaxError: invalid syntax");
+        Assert.DoesNotContain(diagnostics, item =>
+            item.Message.Contains("not within a loop", StringComparison.Ordinal));
     }
 
     [Fact]
