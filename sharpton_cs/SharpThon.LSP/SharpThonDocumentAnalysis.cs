@@ -1119,12 +1119,14 @@ internal sealed class SharpThonDocumentAnalysis
             };
         }).ToArray();
 
+        var firstParameters = signatureInfos[0].Parameters ?? Array.Empty<ParameterInformation>();
+
         return new SignatureHelp
         {
             ActiveSignature = 0,
-            ActiveParameter = signatureInfos[0].Parameters.Length == 0
+            ActiveParameter = firstParameters.Length == 0
                 ? 0
-                : Math.Min(CountTopLevelCommas(open + 1, offset), signatureInfos[0].Parameters.Length - 1),
+                : Math.Min(CountTopLevelCommas(open + 1, offset), firstParameters.Length - 1),
             Signatures = signatureInfos
         };
     }
