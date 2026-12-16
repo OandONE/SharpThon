@@ -328,4 +328,67 @@ public sealed class LanguageServerSemanticTests
     }
 
 
+
+    [Fact]
+    public async Task Hover_IncludesClassDocstring()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "main.spy");
+            File.WriteAllText(path,
+                "class User:\n" +
+                "    \"\"\"Represents a user type.\"\"\"\n" +
+                "    pass\n");
+
+            var server = new SharpThonLanguageServer();
+            var hover = await server.TextDocumentHoverAsync(new TextDocumentPositionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 0, Character = 6 }
+            });
+
+            Assert.NotNull(hover);
+            var wrappedContents = hover!.Contents;
+            var innerContents = wrappedContents.GetType().GetProperty("Value")?.GetValue(wrappedContents) ?? wrappedContents;
+            var hoverText = innerContents.GetType().GetProperty("Value")?.GetValue(innerContents)?.ToString()
+                ?? innerContents.ToString()
+                ?? string.Empty;
+            Assert.Contains("Represents a user type.", hoverText);
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+    [Fact]
+    public async Task Hover_IncludesImportedModuleDocstring()
+    {
+        var directory = CliTestSupport.CreateTemporaryDirectory();
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(directory, "helper.spy"),
+                "\"\"\"Helper module docs.\"\"\"\nvalue = 1\n");
+
+            var path = Path.Combine(directory, "main.spy");
+            File.WriteAllText(path, "import helper\n");
+
+            var server = new SharpThonLanguageServer();
+            var hover = await server.TextDocumentHoverAsync(new TextDocumentPositionParams
+            {
+                TextDocument = new TextDocumentIdentifier { Uri = new Uri(path) },
+                Position = new Position { Line = 0, Character = 8 }
+            });
+
+            Assert.NotNull(hover);
+            var wrappedContents = hover!.Contents;
+            var innerContents = wrappedContents.GetType().GetProperty("Value")?.GetValue(wrappedContents) ?? wrappedContents;
+            var hoverText = innerContents.GetType().GetProperty("Value")?.GetValue(innerContents)?.ToString()
+                ?? innerContents.ToString()
+                ?? string.Empty;
+            Assert.Contains("Helper module docs.", hoverText);
+        }
+        finally { CliTestSupport.DeleteDirectory(directory); }
+    }
+
+
 }
