@@ -5112,7 +5112,82 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
     // Brace-based syntax keeps working exactly as before. The returned map
     // contains one original source line per generated line so diagnostics
     // still point at the .spy file.
-    private static (string Code, List<int> LineMap) NormalizeIndentation(
+        private static bool TryCollectMultilineFunctionHeader(
+        string[] sourceLines,
+        ref int lineIndex,
+        out string header)
+    {
+        header = "";
+        var firstLine = sourceLines[lineIndex];
+        var trimmed = firstLine.Trim();
+
+        if (!Regex.IsMatch(
+                trimmed,
+                @"^(?:(?:public|private|protected|static|async)\s+)*def\s+[A-Za-z_]\w*\s*\("))
+            return false;
+
+        var depth = CountHeaderParentheses(firstLine);
+        if (depth <= 0)
+            return false;
+
+        var endLine = lineIndex;
+        var parts = new List<string> { trimmed };
+        while (depth > 0 && endLine + 1 < sourceLines.Length)
+        {
+            endLine++;
+            var nextLine = sourceLines[endLine];
+            parts.Add(nextLine.Trim());
+            depth += CountHeaderParentheses(nextLine);
+        }
+
+        if (depth != 0)
+            return false;
+
+        lineIndex = endLine;
+        header = new string(' ', GetIndentationWidth(firstLine)) + string.Join(" ", parts);
+        return true;
+    }
+
+    private static int CountHeaderParentheses(string line)
+    {
+        var depth = 0;
+        var quote = '\0';
+        var escaped = false;
+
+        for (var index = 0; index < line.Length; index++)
+        {
+            var current = line[index];
+            if (quote != '\0')
+            {
+                if (escaped)
+                    escaped = false;
+                else if (current == '\\')
+                    escaped = true;
+                else if (current == quote)
+                    quote = '\0';
+                continue;
+            }
+
+            if (current is '"' or '\'')
+            {
+                quote = current;
+                continue;
+            }
+
+            if (current == '#' ||
+                (current == '/' && index + 1 < line.Length && line[index + 1] == '/'))
+                break;
+
+            if (current == '(')
+                depth++;
+            else if (current == ')')
+                depth--;
+        }
+
+        return depth;
+    }
+
+private static (string Code, List<int> LineMap) NormalizeIndentation(
         string source)
     {
         var lines = source.Split('\n');
@@ -5125,13 +5200,17 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
 
         for (int i = 0; i < lines.Length; i++)
         {
+            var sourceLine = i;
             var raw = lines[i];
-            if (docstringLines.Contains(i))
+            if (docstringLines.Contains(sourceLine))
             {
                 output.Add("");
-                lineMap.Add(i + 1);
+                lineMap.Add(sourceLine + 1);
                 continue;
             }
+
+            if (TryCollectMultilineFunctionHeader(lines, ref i, out var collectedHeader))
+                raw = collectedHeader;
 
             var trimmed = raw.Trim();
             var indent = GetIndentationWidth(raw);
@@ -5158,7 +5237,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
             if (trimmed.Length == 0 || IsCommentOnlyLine(trimmed))
             {
                 output.Add(raw);
-                lineMap.Add(i + 1);
+                lineMap.Add(sourceLine + 1);
                 continue;
             }
 
@@ -5170,7 +5249,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     continue;
 
                 output.Add("}");
-                lineMap.Add(i + 1);
+                lineMap.Add(sourceLine + 1);
             }
 
             if (TryBuildPythonicHeader(
@@ -5184,7 +5263,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     out var inlineBody))
             {
                 output.Add(new string(' ', indent) + header);
-                lineMap.Add(i + 1);
+                lineMap.Add(sourceLine + 1);
 
                 if (suppressBody)
                 {
@@ -5201,11 +5280,11 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                     foreach (var statement in SplitInlineStatements(inlineBody))
                     {
                         output.Add(new string(' ', indent + 4) + statement);
-                        lineMap.Add(i + 1);
+                        lineMap.Add(sourceLine + 1);
                     }
 
                     output.Add("}");
-                    lineMap.Add(i + 1);
+                    lineMap.Add(sourceLine + 1);
                     continue;
                 }
 
@@ -5229,7 +5308,7 @@ public sealed class SharpThonTuple : System.Collections.Generic.IReadOnlyList<ob
                 outputLine = ReplaceSelfReferences(outputLine);
 
             output.Add(outputLine);
-            lineMap.Add(i + 1);
+            lineMap.Add(sourceLine + 1);
 
             GetLineDepths(raw, out _, out _, out var braceNet);
             braceDepth += braceNet;
