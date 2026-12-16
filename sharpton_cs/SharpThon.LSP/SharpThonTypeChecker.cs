@@ -182,11 +182,11 @@ internal sealed class SharpThonTypeChecker
             if (match.Success)
             {
                 var name = match.Groups["name"].Value;
-                var initializer = match.Groups["value"].Value.Trim();
+                var valueOffset = offset + match.Groups["value"].Index;
+                var initializer = lines[lineNumber][match.Groups["value"].Index..].Trim();
                 var explicitType = match.Groups["type"].Success
                     ? NormalizeType(match.Groups["type"].Value)
                     : null;
-                var valueOffset = offset + match.Groups["value"].Index;
                 var type = explicitType ?? InferExpressionType(initializer, valueOffset);
                 var scope = FindContainingFunction(offset);
 
@@ -234,7 +234,7 @@ internal sealed class SharpThonTypeChecker
             if (match.Success && match.Groups["type"].Success)
             {
                 var expected = NormalizeType(match.Groups["type"].Value);
-                var expression = match.Groups["value"].Value.Trim();
+                var expression = lines[lineNumber][match.Groups["value"].Index..].Trim();
 
                 if (!IsUnknown(expected) && expression.Length > 0)
                 {
@@ -415,15 +415,23 @@ internal sealed class SharpThonTypeChecker
                 {
                     var match = Regex.Match(
                         maskedLines[lineNumber],
-                        @"^\s*return(?:\s+(?<value>.*))?$");
+                        @"^\s*return(?<value>.*)$");
 
                     if (match.Success)
                     {
-                        var expression = match.Groups["value"].Value.Trim();
+                        var expression = lines[lineNumber][match.Groups["value"].Index..].Trim();
+                        if (expression.StartsWith("#", StringComparison.Ordinal) ||
+                            expression.StartsWith("//", StringComparison.Ordinal) ||
+                            expression.StartsWith("/*", StringComparison.Ordinal))
+                        {
+                            expression = string.Empty;
+                        }
 
                         if (expression.Length > 0)
                         {
-                            var valueOffset = offset + match.Groups["value"].Index;
+                            var valueOffset = offset + match.Groups["value"].Index +
+                                lines[lineNumber][match.Groups["value"].Index..].Length -
+                                lines[lineNumber][match.Groups["value"].Index..].TrimStart().Length;
                             var actual = InferExpressionType(expression, valueOffset);
 
                             if (!IsAssignable(function.ReturnType, actual))
