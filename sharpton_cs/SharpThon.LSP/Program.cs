@@ -11,9 +11,19 @@ internal static class Program
         var receivingStream = Console.OpenStandardInput();
         var server = new SharpThonLanguageServer();
 
-        using var rpc = new JsonRpc(sendingStream, receivingStream, server);
-        server.Attach(rpc);
-        rpc.StartListening();
-        await rpc.Completion;
+        using var rpc = new JsonRpc(sendingStream, receivingStream);
+
+rpc.AddLocalRpcTarget(
+    server,
+    new JsonRpcTargetOptions
+    {
+        UseSingleObjectParameterDeserialization = true
+    }
+);
+
+server.Attach(rpc);
+
+rpc.StartListening();
+await rpc.Completion;
     }
 }
