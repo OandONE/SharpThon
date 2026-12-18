@@ -1,8 +1,8 @@
 {
   "name": "sharpthon-vscode",
   "displayName": "SharpThon",
-  "description": "Language support for SharpThon (.spy) files.",
-  "version": "0.1.0",
+  "description": "Language support and editor tooling for SharpThon (.spy) files.",
+  "version": "0.3.0",
   "publisher": "sharpthon",
   "license": "MIT",
   "engines": {
@@ -19,9 +19,37 @@
     "languages": [
       {
         "id": "sharpthon",
-        "aliases": ["SharpThon", "sharpthon"],
-        "extensions": [".spy"],
+        "aliases": [
+          "SharpThon",
+          "sharpthon"
+        ],
+        "extensions": [
+          ".spy"
+        ],
         "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "sharpthon",
+        "scopeName": "source.sharpthon",
+        "path": "./syntaxes/sharpthon.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "sharpthon",
+        "path": "./snippets/sharpthon.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "sharpthon.restartLanguageServer",
+        "title": "SharpThon: Restart Language Server"
+      },
+      {
+        "command": "sharpthon.showLanguageServerOutput",
+        "title": "SharpThon: Show Language Server Output"
       }
     ],
     "configuration": {
@@ -33,7 +61,49 @@
           "description": "Optional path to a built SharpThon.LSP DLL or executable. When empty, the extension runs the server project with dotnet run."
         }
       }
-    }
+    },
+    "configurationDefaults": {
+      "[sharpthon]": {
+        "editor.tabSize": 4,
+        "editor.indentSize": 4,
+        "editor.insertSpaces": true,
+        "editor.detectIndentation": false,
+        "editor.autoIndent": "full",
+        "editor.autoClosingQuotes": "always",
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "semanticTokenScopes": [
+      {
+        "language": "sharpthon",
+        "scopes": {
+          "class": [
+            "entity.name.type.class.sharpthon"
+          ],
+          "interface": [
+            "entity.name.type.interface.sharpthon"
+          ],
+          "function": [
+            "entity.name.function.sharpthon"
+          ],
+          "parameter": [
+            "variable.parameter.sharpthon"
+          ],
+          "variable": [
+            "variable.other.readwrite.sharpthon"
+          ],
+          "type": [
+            "entity.name.type.sharpthon"
+          ],
+          "keyword": [
+            "keyword.control.sharpthon"
+          ],
+          "number": [
+            "constant.numeric.sharpthon"
+          ]
+        }
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./",

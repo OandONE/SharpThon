@@ -1303,11 +1303,26 @@ public static class SharpThonParser
         from finallyKw in Parse.String("finally").Token()
         select "} finally {";
 
+    // C# namespace, alias, and generated using-static directives.
+    public static readonly Parser<string> UsingStatement =
+        from statement in Parse.Regex(
+            @"(?:global\s+)?using\s+(?:static\s+)?[A-Za-z_][A-Za-z0-9_.]*(?:\s*=\s*[A-Za-z_][A-Za-z0-9_.]*)?\s*;?"
+        )
+        select statement.Trim().TrimEnd(';') + ";";
+
     // import to using
     public static readonly Parser<string> ImportStatement =
         from importKw in Parse.String("import").Token()
         from ns in Parse.Regex(@"[A-Za-z_][A-Za-z0-9_.]*").Token()
         select $"using {ns};";
+
+    // Python scope declarations affect name binding in the type checker.
+    // They intentionally emit no C# statement.
+    public static readonly Parser<string> ScopeDeclaration =
+        from statement in Parse.Regex(
+            @"(?:global|nonlocal)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\s*;?"
+        )
+        select string.Empty;
 
     // Return
     public static readonly Parser<string> ReturnStatement =
@@ -1324,6 +1339,15 @@ public static class SharpThonParser
     public static readonly Parser<string> PassStatement =
         from passKw in Parse.String("pass").Token()
         select "";
+
+    // Loop control statements map directly to their C# counterparts.
+    public static readonly Parser<string> BreakStatement =
+        from breakKw in Parse.String("break").Token()
+        select "break;";
+
+    public static readonly Parser<string> ContinueStatement =
+        from continueKw in Parse.String("continue").Token()
+        select "continue;";
 
     // Raise (Python-style):
     //   raise "message"          -> throw new System.Exception("message");
@@ -1459,7 +1483,9 @@ public static class SharpThonParser
     // Line
     public static readonly Parser<string> Line =
         AttributeLine
+            .Or(UsingStatement)
             .Or(ImportStatement)
+            .Or(ScopeDeclaration)
             .Or(AwaitGoStatement)
             .Or(AwaitStatement)
             .Or(GoStatement)
@@ -1467,6 +1493,8 @@ public static class SharpThonParser
             .Or(ReturnStatement)
             .Or(RaiseStatement)
             .Or(PassStatement)
+            .Or(BreakStatement)
+            .Or(ContinueStatement)
             .Or(WriteCall)
             .Or(PropertyDecl)
             .Or(GetAccessor)
